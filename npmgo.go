@@ -25,6 +25,7 @@ type Options struct {
 	Token        string // optional Bearer token for private registries
 	Concurrency  int    // default: 8
 	Production   bool   // skip devDependencies when true
+	CacheOnly    bool   // download tarballs to cache without extracting (see CachePackages)
 	Timeout      time.Duration
 
 	// Logf, when set, receives human-readable progress lines, including
