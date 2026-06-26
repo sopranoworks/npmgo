@@ -1,11 +1,14 @@
 // Package npmgo installs npm dependencies from a package-lock.json into a
 // node_modules directory. It is pure Go with no external dependencies:
-// parse the lock file, download tarballs from the registry, verify their
-// SHA-512 integrity, and extract them to disk.
+// parse the lock file, download tarballs from the registry (or a local
+// content-addressed cache), verify their SHA-512 integrity, and extract
+// them to disk.
 package npmgo
 
 import (
+	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -17,15 +20,16 @@ import (
 type Options struct {
 	LockfilePath string // default: "package-lock.json"
 	TargetDir    string // default: "node_modules"
-	CacheDir     string // default: "" (no cache in phase 1)
+	CacheDir     string // default: "<user cache>/npmgo"; cache is keyed by integrity hash
 	Registry     string // default: "https://registry.npmjs.org"
 	Token        string // optional Bearer token for private registries
 	Concurrency  int    // default: 8
 	Production   bool   // skip devDependencies when true
 	Timeout      time.Duration
 
-	// Logf, when set, receives human-readable progress lines. It may be
-	// called concurrently and must be safe for concurrent use.
+	// Logf, when set, receives human-readable progress lines, including
+	// per-package cache/download/skip status. It may be called
+	// concurrently and must be safe for concurrent use.
 	Logf func(format string, args ...any)
 }
 
@@ -42,6 +46,11 @@ func (o *Options) applyDefaults() {
 	if o.Concurrency <= 0 {
 		o.Concurrency = 8
 	}
+	if o.CacheDir == "" {
+		if d, err := os.UserCacheDir(); err == nil {
+			o.CacheDir = filepath.Join(d, "npmgo")
+		}
+	}
 }
 
 func (o *Options) logf(format string, args ...any) {
@@ -50,11 +59,22 @@ func (o *Options) logf(format string, args ...any) {
 	}
 }
 
-// Install reads the lock file referenced by opts, then downloads, verifies
-// and extracts every (non-skipped) package into opts.TargetDir.
+// pkgStatus records how a package was satisfied during an install.
+type pkgStatus int
+
+const (
+	statusSkipped    pkgStatus = iota // already installed at the wanted version
+	statusCached                      // tarball read from the local cache
+	statusDownloaded                  // tarball fetched over HTTP
+)
+
+// Install reads the lock file referenced by opts, then resolves every
+// (non-skipped) package: packages already installed at the correct version
+// are skipped, otherwise the tarball is taken from the cache or downloaded,
+// verified, cached, and extracted into opts.TargetDir.
 //
-// Optional-dependency download failures are logged and tolerated; any other
-// package failure aborts the install and is returned.
+// Optional-dependency failures are logged and tolerated; any other package
+// failure aborts the install and is returned.
 func Install(opts Options) error {
 	opts.applyDefaults()
 
@@ -70,19 +90,21 @@ func Install(opts Options) error {
 		}
 		work = append(work, p)
 	}
-	opts.logf("resolved %d package(s) (%d skipped)", len(work), len(pkgs)-len(work))
+	total := len(work)
+	opts.logf("npmgo install — %d package(s)", total)
 
 	c := newClient(RegistryConfig{URL: opts.Registry, Token: opts.Token}, opts.Timeout)
+	ca := newCache(opts.CacheDir)
 
 	var (
-		sem      = make(chan struct{}, opts.Concurrency)
-		wg       sync.WaitGroup
-		mu       sync.Mutex
-		firstErr error
-		done     atomic.Int64
-		bytes    atomic.Int64
+		sem        = make(chan struct{}, opts.Concurrency)
+		wg         sync.WaitGroup
+		mu         sync.Mutex
+		firstErr   error
+		cached     atomic.Int64
+		downloaded atomic.Int64
+		skipped    atomic.Int64
 	)
-	total := len(work)
 
 	for _, p := range work {
 		mu.Lock()
@@ -98,10 +120,11 @@ func Install(opts Options) error {
 			defer wg.Done()
 			defer func() { <-sem }()
 
-			n, err := installOne(c, p, opts)
+			st, err := installOne(c, ca, p, opts)
+			name := packageName(p.Path)
 			if err != nil {
 				if p.Optional {
-					opts.logf("skip optional %s: %v", p.Path, err)
+					opts.logf("  ⚠ %s@%s skipped (optional): %v", name, p.Version, err)
 					return
 				}
 				mu.Lock()
@@ -111,8 +134,17 @@ func Install(opts Options) error {
 				mu.Unlock()
 				return
 			}
-			bytes.Add(int64(n))
-			opts.logf("[%d/%d] %s@%s (%d bytes)", done.Add(1), total, packageName(p.Path), p.Version, n)
+			switch st {
+			case statusSkipped:
+				skipped.Add(1)
+				opts.logf("  ✓ %s@%s (already installed)", name, p.Version)
+			case statusCached:
+				cached.Add(1)
+				opts.logf("  ✓ %s@%s (cached)", name, p.Version)
+			case statusDownloaded:
+				downloaded.Add(1)
+				opts.logf("  ✓ %s@%s (installed)", name, p.Version)
+			}
 		}(p)
 	}
 	wg.Wait()
@@ -120,22 +152,60 @@ func Install(opts Options) error {
 	if firstErr != nil {
 		return firstErr
 	}
-	opts.logf("installed %d package(s), %d bytes downloaded", total, bytes.Load())
+	opts.logf("Done: %d packages (%d cached, %d downloaded, %d already installed)",
+		total, cached.Load(), downloaded.Load(), skipped.Load())
 	return nil
 }
 
-// installOne downloads and extracts a single package, returning the number
-// of tarball bytes downloaded.
-func installOne(c *client, p Package, opts Options) (int, error) {
+// installOne resolves a single package: skip if already installed at the
+// wanted version, else obtain the tarball (cache hit or download), cache a
+// freshly downloaded tarball, and extract.
+func installOne(c *client, ca *cache, p Package, opts Options) (pkgStatus, error) {
+	target := installTarget(opts.TargetDir, p.Path)
+
+	if alreadyInstalled(target, p.Version) {
+		return statusSkipped, nil
+	}
+
+	if data, ok := ca.get(p.Integrity); ok {
+		if err := extractPackage(data, target); err != nil {
+			return statusCached, fmt.Errorf("extract: %w", err)
+		}
+		return statusCached, nil
+	}
+
+	opts.logf("  ↓ %s@%s (downloading)", packageName(p.Path), p.Version)
 	data, err := c.downloadTarball(p.Resolved, p.Integrity)
 	if err != nil {
-		return 0, err
+		return statusDownloaded, err
 	}
-	target := installTarget(opts.TargetDir, p.Path)
+	if err := ca.put(p.Integrity, data); err != nil {
+		opts.logf("  ⚠ cache write %s: %v", p.Path, err) // non-fatal
+	}
 	if err := extractPackage(data, target); err != nil {
-		return len(data), fmt.Errorf("extract: %w", err)
+		return statusDownloaded, fmt.Errorf("extract: %w", err)
 	}
-	return len(data), nil
+	return statusDownloaded, nil
+}
+
+// alreadyInstalled reports whether targetPath holds a package.json whose
+// version matches wantVersion. An empty wantVersion (no recorded version)
+// is never considered already installed, so it is always (re)extracted.
+func alreadyInstalled(targetPath, wantVersion string) bool {
+	if wantVersion == "" {
+		return false
+	}
+	data, err := os.ReadFile(filepath.Join(targetPath, "package.json"))
+	if err != nil {
+		return false
+	}
+	var pj struct {
+		Version string `json:"version"`
+	}
+	if err := json.Unmarshal(data, &pj); err != nil {
+		return false
+	}
+	return pj.Version == wantVersion
 }
 
 // installTarget maps a lockfile path ("node_modules/react" or a nested

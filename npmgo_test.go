@@ -77,6 +77,7 @@ func TestInstallEndToEnd(t *testing.T) {
 		LockfilePath: lockPath,
 		TargetDir:    target,
 		Registry:     srv.URL,
+		CacheDir:     t.TempDir(),
 		Concurrency:  4,
 	})
 	if err != nil {
@@ -120,6 +121,7 @@ func TestInstallProductionSkipsDev(t *testing.T) {
 		LockfilePath: lockPath,
 		TargetDir:    target,
 		Registry:     srv.URL,
+		CacheDir:     t.TempDir(),
 		Production:   true,
 	}); err != nil {
 		t.Fatalf("install: %v", err)
@@ -164,6 +166,7 @@ func TestInstallOptionalFailureTolerated(t *testing.T) {
 		LockfilePath: lockPath,
 		TargetDir:    target,
 		Registry:     srv.URL,
+		CacheDir:     t.TempDir(),
 	}); err != nil {
 		t.Fatalf("optional failure should be tolerated, got: %v", err)
 	}
@@ -201,6 +204,7 @@ func TestInstallRequiredFailureAborts(t *testing.T) {
 		LockfilePath: lockPath,
 		TargetDir:    target,
 		Registry:     srv.URL,
+		CacheDir:     t.TempDir(),
 	}); err == nil {
 		t.Fatal("required package failure should abort install")
 	}

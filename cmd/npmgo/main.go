@@ -40,7 +40,7 @@ func runInstall(args []string) int {
 	fs := flag.NewFlagSet("install", flag.ExitOnError)
 	var (
 		production  = fs.Bool("production", false, "skip devDependencies")
-		cacheDir    = fs.String("cache-dir", "", "tarball cache directory")
+		cacheDir    = fs.String("cache-dir", "", "tarball cache directory (default <user cache>/npmgo)")
 		registry    = fs.String("registry", "", "registry base URL (default https://registry.npmjs.org)")
 		token       = fs.String("token", "", "Bearer token for a private registry")
 		concurrency = fs.Int("concurrency", 8, "number of concurrent downloads")
@@ -79,7 +79,7 @@ Usage:
 
 Flags:
   --production         skip devDependencies
-  --cache-dir DIR      tarball cache directory
+  --cache-dir DIR      tarball cache directory (default <user cache>/npmgo)
   --registry URL       registry base URL (default https://registry.npmjs.org)
   --token TOKEN        Bearer token for a private registry
   --concurrency N      number of concurrent downloads (default 8)
