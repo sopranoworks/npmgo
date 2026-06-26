@@ -48,6 +48,45 @@ err := npmgo.Install(npmgo.Options{
 All fields are optional; `Options{}` uses sensible defaults (registry
 `https://registry.npmjs.org`, cache `<user cache>/npmgo`, concurrency 8).
 
+## Bundling without node_modules
+
+For Go build pipelines that bundle a frontend, npmgo can populate its tarball
+cache without ever extracting a `node_modules` directory, and an esbuild plugin
+resolves imports straight from those cached tarballs.
+
+### CacheOnly mode
+
+```go
+index, err := npmgo.CachePackages(npmgo.Options{
+    LockfilePath: "package-lock.json",
+    CacheOnly:    true,
+})
+// index.Packages maps package names to their cached tarballs.
+// No node_modules is created.
+```
+
+### esbuild plugin
+
+```go
+import (
+    "github.com/evanw/esbuild/pkg/api"
+    "github.com/sopranoworks/npmgo/esbuildplugin"
+)
+
+result := api.Build(api.BuildOptions{
+    EntryPoints: []string{"src/main.tsx"},
+    Bundle:      true,
+    Plugins:     []api.Plugin{esbuildplugin.New(index)},
+    // ... bundle config
+})
+// Bundles directly from the tarball cache — no node_modules.
+```
+
+The core module (`github.com/sopranoworks/npmgo`) has **zero external
+dependencies**. The esbuild plugin (`github.com/sopranoworks/npmgo/esbuildplugin`)
+is a separate, nested Go module that depends on esbuild; import it only if you
+need it, and the core installer stays dependency-free.
+
 ## Features
 
 - Lock file parsing: `lockfileVersion` 1, 2 and 3
@@ -57,6 +96,8 @@ All fields are optional; `Options{}` uses sensible defaults (registry
 - Scoped packages (`@scope/name`) and nested `node_modules`
 - Concurrent downloads
 - Private registry support via Bearer token
+- Cache-only mode + esbuild plugin: bundle a frontend straight from the
+  tarball cache, with no `node_modules` on disk
 
 ## Limitations
 
