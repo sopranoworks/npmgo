@@ -1,9 +1,11 @@
 package npmgo
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -45,6 +47,7 @@ func CachePackages(opts Options) (*PackageIndex, error) {
 	if err != nil {
 		return nil, err
 	}
+	pkgs = dedupePackages(pkgs)
 
 	c := newClient(RegistryConfig{URL: opts.Registry, Token: opts.Token}, opts.Timeout)
 	ca := newCache(opts.CacheDir)
@@ -112,28 +115,77 @@ func CachePackages(opts Options) (*PackageIndex, error) {
 		Packages: make(map[string]CachedPackage),
 		readers:  make(map[string]*TarballReader),
 	}
-	// Prefer the top-level (shallowest) entry when a name appears at multiple
-	// nesting depths, so bare imports resolve to the hoisted version.
+	// dedupePackages already collapsed each import name to a single entry, so
+	// names here are unique.
 	for i := range pkgs {
 		if !ok[i] {
 			continue
 		}
-		cp := results[i]
-		if existing, dup := idx.Packages[cp.Name]; dup {
-			if pkgDepth(pkgs[i].Path) >= pkgDepth("node_modules/"+existing.Name) {
-				continue
-			}
-		}
-		idx.Packages[cp.Name] = cp
+		idx.Packages[results[i].Name] = results[i]
 	}
 
 	opts.logf("Cached: %d packages (%d cached, %d downloaded)", len(idx.Packages), cached.Load(), downloaded.Load())
 	return idx, nil
 }
 
+// dedupePackages collapses lockfile entries that share an import name down to
+// the single best entry to download. The index is flat by import name, so at
+// most one version of a name can be served; an entry that already carries a
+// resolved tarball URL is preferred (no registry lookup, authoritative), and
+// among equals the shallowest (hoisted) install path wins. The result is
+// sorted by path for deterministic downloads and logs.
+func dedupePackages(pkgs []Package) []Package {
+	best := make(map[string]int, len(pkgs))
+	for i := range pkgs {
+		name := packageName(pkgs[i].Path)
+		if j, seen := best[name]; !seen || betterPackage(pkgs[i], pkgs[j]) {
+			best[name] = i
+		}
+	}
+	out := make([]Package, 0, len(best))
+	for _, i := range best {
+		out = append(out, pkgs[i])
+	}
+	sort.Slice(out, func(a, b int) bool { return out[a].Path < out[b].Path })
+	return out
+}
+
+// betterPackage reports whether a is a better download source than b for the
+// same import name: a directly-resolved entry beats one needing a registry
+// lookup, then a shallower install path beats a more deeply nested one.
+func betterPackage(a, b Package) bool {
+	if (a.Resolved != "") != (b.Resolved != "") {
+		return a.Resolved != ""
+	}
+	return pkgDepth(a.Path) < pkgDepth(b.Path)
+}
+
 // ensureCached makes sure a package's tarball is in the content-addressed
 // cache, downloading and verifying it on a miss, and returns its cache path.
 func ensureCached(c *client, ca *cache, p Package) (string, pkgStatus, error) {
+	// Workspace dependencies are often recorded without a resolved URL or
+	// integrity; look them up from the registry so they can be cached like
+	// any other package rather than being silently skipped.
+	if p.Resolved == "" || p.Integrity == "" {
+		// npm aliases install under one name but publish under another; the
+		// registry must be queried by the published name (p.Name), falling
+		// back to the install name for ordinary packages.
+		regName := p.Name
+		if regName == "" {
+			regName = packageName(p.Path)
+		}
+		tarball, integrity, err := c.resolveDist(regName, p.Version)
+		if err != nil {
+			return "", 0, err
+		}
+		if p.Resolved == "" {
+			p.Resolved = tarball
+		}
+		if p.Integrity == "" {
+			p.Integrity = integrity
+		}
+	}
+
 	tpath, addressable := ca.path(p.Integrity)
 	if !addressable {
 		return "", 0, fmt.Errorf("no usable integrity hash; cannot cache %q", p.Resolved)
@@ -212,27 +264,63 @@ func (idx *PackageIndex) ResolveImport(spec, importerPkg, importerDir string) (p
 	return name, resolved, ok
 }
 
+// ResolvePackageImport resolves a Node.js internal import specifier (one
+// starting with "#") against the importing package's package.json "imports"
+// map, returning a file within that same package. A miss returns ok=false.
+func (idx *PackageIndex) ResolvePackageImport(spec, importerPkg string) (pkg, file string, ok bool) {
+	if importerPkg == "" {
+		return "", "", false
+	}
+	r, err := idx.Reader(importerPkg)
+	if err != nil {
+		return "", "", false
+	}
+	pj, err := r.ReadPackageJSON()
+	if err != nil {
+		return "", "", false
+	}
+	entry, ok := pj.importsEntry(spec)
+	if !ok {
+		return "", "", false
+	}
+	resolved, ok := resolveFile(r, entry)
+	return importerPkg, resolved, ok
+}
+
 // resolveFile turns a resolution candidate into an existing file in the
-// tarball, trying the path as-is, then common extensions, then an index
-// file — mirroring Node's file/directory resolution.
+// tarball, mirroring Node's file/directory resolution: the path as-is, then
+// common extensions, then — when the candidate is a directory — a nested
+// package.json's entry, and finally an index file.
 func resolveFile(r *TarballReader, candidate string) (string, bool) {
 	candidate = normalizeTarPath(candidate)
 	if candidate == "" {
 		candidate = "index.js"
 	}
-	tries := []string{
-		candidate,
-		candidate + ".js",
-		candidate + ".cjs",
-		candidate + ".mjs",
-		candidate + ".json",
-		candidate + "/index.js",
-		candidate + "/index.cjs",
-		candidate + "/index.json",
+	if resolved, ok := resolveAsFile(r, candidate); ok {
+		return resolved, true
 	}
-	for _, t := range tries {
-		if r.has(t) {
-			return normalizeTarPath(t), true
+	// Directory resolution: honor a nested package.json's main entry (used by
+	// packages that expose a subpath via a redirect dir, e.g. "pkg/constants"
+	// -> "constants/package.json" -> "../dist/constants.js"), then index.*.
+	if data, err := r.ReadFile(path.Join(candidate, "package.json")); err == nil {
+		var pj PackageJSON
+		if json.Unmarshal(data, &pj) == nil {
+			target := path.Join(candidate, pj.mainEntry())
+			if resolved, ok := resolveAsFile(r, target); ok {
+				return resolved, true
+			}
+		}
+	}
+	return resolveAsFile(r, path.Join(candidate, "index"))
+}
+
+// resolveAsFile tries a candidate as a concrete file: as-is first, then with
+// each of Node's implicit extensions.
+func resolveAsFile(r *TarballReader, candidate string) (string, bool) {
+	candidate = normalizeTarPath(candidate)
+	for _, ext := range []string{"", ".js", ".cjs", ".mjs", ".json"} {
+		if r.has(candidate + ext) {
+			return normalizeTarPath(candidate + ext), true
 		}
 	}
 	return "", false

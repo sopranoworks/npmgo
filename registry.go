@@ -1,9 +1,11 @@
 package npmgo
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -54,6 +56,47 @@ func (c *client) downloadTarball(url, integrity string) ([]byte, error) {
 		return data, nil
 	}
 	return nil, fmt.Errorf("download %s failed after %d attempts: %w", url, attempts, lastErr)
+}
+
+// versionManifest is the slice of a registry version document we need: the
+// tarball URL and integrity recorded under "dist".
+type versionManifest struct {
+	Dist struct {
+		Tarball   string `json:"tarball"`
+		Integrity string `json:"integrity"`
+	} `json:"dist"`
+}
+
+// resolveDist looks up a package version's tarball URL and integrity from the
+// registry, for lockfile entries that omit them (npm workspace dependencies
+// are commonly recorded under "<ws>/node_modules/<pkg>" with only a version).
+// It fetches the per-version manifest at <registry>/<name>/<version>, which is
+// far smaller than the full packument. Scoped names keep their "/" verbatim,
+// which registry.npmjs.org accepts. A transient HTTP failure is retried once.
+func (c *client) resolveDist(name, version string) (tarball, integrity string, err error) {
+	if version == "" {
+		return "", "", fmt.Errorf("cannot resolve %s: no version in lockfile", name)
+	}
+	url := strings.TrimSuffix(c.cfg.URL, "/") + "/" + name + "/" + version
+
+	const attempts = 2
+	var lastErr error
+	for attempt := 1; attempt <= attempts; attempt++ {
+		data, err := c.fetch(url)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		var m versionManifest
+		if err := json.Unmarshal(data, &m); err != nil {
+			return "", "", fmt.Errorf("parse manifest %s: %w", url, err)
+		}
+		if m.Dist.Tarball == "" {
+			return "", "", fmt.Errorf("manifest %s has no tarball URL", url)
+		}
+		return m.Dist.Tarball, m.Dist.Integrity, nil
+	}
+	return "", "", fmt.Errorf("resolve %s@%s failed after %d attempts: %w", name, version, attempts, lastErr)
 }
 
 // fetch performs a single GET. The default http.Client follows redirects.

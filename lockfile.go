@@ -13,6 +13,7 @@ import (
 // e.g. "node_modules/react" or "node_modules/a/node_modules/b".
 type Package struct {
 	Path         string            // install path, e.g. "node_modules/react"
+	Name         string            // published registry name; differs from the install path basename for npm aliases (install "string-width-cjs" -> published "string-width"). Empty when it matches.
 	Version      string            // resolved version
 	Resolved     string            // tarball URL
 	Integrity    string            // subresource integrity, e.g. "sha512-..."
@@ -32,6 +33,7 @@ type rawLockfile struct {
 // rawLockPackage is an entry in the v2/v3 "packages" map. The map key is
 // the install path ("" for the root project).
 type rawLockPackage struct {
+	Name                 string            `json:"name"`
 	Version              string            `json:"version"`
 	Resolved             string            `json:"resolved"`
 	Integrity            string            `json:"integrity"`
@@ -81,11 +83,25 @@ func ParseLockfile(data []byte) ([]Package, error) {
 			if path == "" {
 				continue // the root project itself
 			}
-			if p.Link || p.Resolved == "" || isLocalRef(p.Resolved) {
+			if p.Link || isLocalRef(p.Resolved) {
+				continue
+			}
+			// Only entries installed under a node_modules/ directory are
+			// downloadable registry dependencies; workspace source dirs
+			// (e.g. "web", "packages/foo") have a version but live in the
+			// repo and must not be fetched.
+			if !strings.Contains(path, "node_modules/") {
+				continue
+			}
+			// A registry dependency needs at least a version so its tarball
+			// can be located (directly via Resolved, or from the registry
+			// when the lockfile omits it, as npm workspace entries do).
+			if p.Resolved == "" && p.Version == "" {
 				continue
 			}
 			pkgs = append(pkgs, Package{
 				Path:         path,
+				Name:         p.Name,
 				Version:      p.Version,
 				Resolved:     p.Resolved,
 				Integrity:    p.Integrity,

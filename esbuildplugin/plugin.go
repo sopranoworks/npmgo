@@ -37,6 +37,17 @@ func New(index *npmgo.PackageIndex) api.Plugin {
 					return api.OnResolveResult{Path: encodePath(p, f), Namespace: namespace}, nil
 				}
 
+				// Internal "#" import (Node "imports" field): resolve against
+				// the importer package's own package.json.
+				if args.Namespace == namespace && strings.HasPrefix(args.Path, "#") {
+					pkg, _ := parsePath(args.Importer)
+					p, f, ok := index.ResolvePackageImport(args.Path, pkg)
+					if !ok {
+						return api.OnResolveResult{}, nil
+					}
+					return api.OnResolveResult{Path: encodePath(p, f), Namespace: namespace}, nil
+				}
+
 				// Bare import (from the entry point or from a cached module):
 				// resolve the package entry / subpath from the index.
 				if isBare(args.Path) {

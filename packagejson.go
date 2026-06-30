@@ -14,6 +14,7 @@ type PackageJSON struct {
 	Main    string          `json:"main"`
 	Module  string          `json:"module"`
 	Exports json.RawMessage `json:"exports"`
+	Imports json.RawMessage `json:"imports"`
 	Browser json.RawMessage `json:"browser"`
 }
 
@@ -45,6 +46,25 @@ func (pj *PackageJSON) subpathEntry(subpath string) string {
 		return entry
 	}
 	return subpath
+}
+
+// importsEntry resolves a Node.js internal import specifier (one beginning
+// with "#", looked up in the package's "imports" map) to a target file. The
+// map values may be plain strings or condition maps, resolved with the same
+// browser-biased condition priority as exports.
+func (pj *PackageJSON) importsEntry(spec string) (string, bool) {
+	if len(pj.Imports) == 0 {
+		return "", false
+	}
+	var m map[string]json.RawMessage
+	if json.Unmarshal(pj.Imports, &m) != nil {
+		return "", false
+	}
+	v, ok := m[spec]
+	if !ok {
+		return "", false
+	}
+	return resolveConditions(v)
 }
 
 // resolveExports resolves a subpath ("." or "./name") against a raw exports
