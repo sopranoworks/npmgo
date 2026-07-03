@@ -22,6 +22,9 @@ type RegistryConfig struct {
 type client struct {
 	http *http.Client
 	cfg  RegistryConfig
+	// codeloadBase is GitHub's tarball endpoint for git dependencies;
+	// overridable in tests.
+	codeloadBase string
 }
 
 func newClient(cfg RegistryConfig, timeout time.Duration) *client {
@@ -32,8 +35,9 @@ func newClient(cfg RegistryConfig, timeout time.Duration) *client {
 		timeout = 30 * time.Second
 	}
 	return &client{
-		http: &http.Client{Timeout: timeout},
-		cfg:  cfg,
+		http:         &http.Client{Timeout: timeout},
+		cfg:          cfg,
+		codeloadBase: defaultCodeloadURL,
 	}
 }
 
@@ -97,6 +101,24 @@ func (c *client) resolveDist(name, version string) (tarball, integrity string, e
 		return m.Dist.Tarball, m.Dist.Integrity, nil
 	}
 	return "", "", fmt.Errorf("resolve %s@%s failed after %d attempts: %w", name, version, attempts, lastErr)
+}
+
+// fetchRetry performs a GET with a single retry on transient failure, without
+// integrity verification. It is used for GitHub codeload archives, whose bytes
+// are not content-addressed by an npm integrity hash (the commit is the trust
+// anchor).
+func (c *client) fetchRetry(url string) ([]byte, error) {
+	const attempts = 2
+	var lastErr error
+	for attempt := 1; attempt <= attempts; attempt++ {
+		data, err := c.fetch(url)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		return data, nil
+	}
+	return nil, fmt.Errorf("fetch %s failed after %d attempts: %w", url, attempts, lastErr)
 }
 
 // fetch performs a single GET. The default http.Client follows redirects.

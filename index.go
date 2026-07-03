@@ -163,6 +163,12 @@ func betterPackage(a, b Package) bool {
 // ensureCached makes sure a package's tarball is in the content-addressed
 // cache, downloading and verifying it on a miss, and returns its cache path.
 func ensureCached(c *client, ca *cache, p Package) (string, pkgStatus, error) {
+	// Dependencies installed straight from a GitHub commit carry a git+ URL and
+	// no registry integrity; they are downloaded from codeload and repacked as
+	// a standard npm tarball rather than looked up on the registry.
+	if isGitURL(p.Resolved) {
+		return ensureCachedGit(c, ca, p)
+	}
 	// Workspace dependencies are often recorded without a resolved URL or
 	// integrity; look them up from the registry so they can be cached like
 	// any other package rather than being silently skipped.
@@ -198,6 +204,46 @@ func ensureCached(c *client, ca *cache, p Package) (string, pkgStatus, error) {
 		return "", 0, err
 	}
 	if err := ca.put(p.Integrity, data); err != nil {
+		return "", 0, fmt.Errorf("cache write: %w", err)
+	}
+	return tpath, statusDownloaded, nil
+}
+
+// ensureCachedGit resolves a git+ dependency: it downloads the pinned GitHub
+// archive from codeload, extracts the package's subtree (matching the lockfile
+// name against each package.json for monorepos), repacks it as a standard npm
+// tarball, and stores it in the content-addressed cache. The cache key is
+// derived from the commit and package name, so a second run is a plain cache
+// hit with no download.
+func ensureCachedGit(c *client, ca *cache, p Package) (string, pkgStatus, error) {
+	ref, err := parseGitURL(p.Resolved)
+	if err != nil {
+		return "", 0, err
+	}
+	name := p.Name
+	if name == "" {
+		name = packageName(p.Path)
+	}
+
+	key := gitCacheKey(ref.commit, name)
+	tpath, ok := ca.path(key)
+	if !ok {
+		return "", 0, fmt.Errorf("cache unavailable; cannot cache git dependency %q", p.Resolved)
+	}
+	if _, err := os.Stat(tpath); err == nil {
+		return tpath, statusCached, nil
+	}
+
+	url := ref.codeloadURL(c.codeloadBase)
+	repoTarball, err := c.fetchRetry(url)
+	if err != nil {
+		return "", 0, fmt.Errorf("download git dependency %s: %w", url, err)
+	}
+	npmTarball, err := repackGitSubdir(repoTarball, name)
+	if err != nil {
+		return "", 0, fmt.Errorf("repack git dependency %q: %w", p.Resolved, err)
+	}
+	if err := ca.put(key, npmTarball); err != nil {
 		return "", 0, fmt.Errorf("cache write: %w", err)
 	}
 	return tpath, statusDownloaded, nil
