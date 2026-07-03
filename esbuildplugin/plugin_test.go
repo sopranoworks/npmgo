@@ -194,3 +194,25 @@ globalThis.OUT = root.render(App());
 		t.Errorf("node_modules should not exist, stat err=%v", err)
 	}
 }
+
+func TestLoaderFor(t *testing.T) {
+	cases := []struct {
+		file string
+		want api.Loader
+	}{
+		{"styles.module.css", api.LoaderLocalCSS},
+		{"deep/path/theme.module.css", api.LoaderLocalCSS},
+		{"styles.css", api.LoaderCSS},
+		{"main.js", api.LoaderJS},
+		{"main.mjs", api.LoaderJS},
+		{"component.jsx", api.LoaderJSX},
+		{"types.ts", api.LoaderTS},
+		{"component.tsx", api.LoaderTSX},
+		{"data.json", api.LoaderJSON},
+	}
+	for _, tc := range cases {
+		if got := loaderFor(tc.file); got != tc.want {
+			t.Errorf("loaderFor(%q) = %v, want %v", tc.file, got, tc.want)
+		}
+	}
+}

@@ -130,6 +130,10 @@ func loaderFor(file string) api.Loader {
 		return api.LoaderTSX
 	case strings.HasSuffix(file, ".json"):
 		return api.LoaderJSON
+	case strings.HasSuffix(file, ".module.css"):
+		// CSS Modules: locally-scoped class names. Checked before the
+		// plain ".css" case since a module file also ends in ".css".
+		return api.LoaderLocalCSS
 	case strings.HasSuffix(file, ".css"):
 		return api.LoaderCSS
 	default:
