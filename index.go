@@ -318,7 +318,7 @@ func resolveFile(r *TarballReader, candidate string) (string, bool) {
 // each of Node's implicit extensions.
 func resolveAsFile(r *TarballReader, candidate string) (string, bool) {
 	candidate = normalizeTarPath(candidate)
-	for _, ext := range []string{"", ".js", ".cjs", ".mjs", ".json"} {
+	for _, ext := range []string{"", ".js", ".cjs", ".mjs", ".json", ".ts", ".tsx"} {
 		if r.has(candidate + ext) {
 			return normalizeTarPath(candidate + ext), true
 		}

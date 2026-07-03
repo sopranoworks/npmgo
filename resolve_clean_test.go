@@ -84,6 +84,24 @@ func TestResolveFileDirectoryRedirect(t *testing.T) {
 	}
 }
 
+// TestResolveAsFileTypeScript covers packages that ship TypeScript source: an
+// extensionless import must resolve to the .ts/.tsx file in the tarball.
+func TestResolveAsFileTypeScript(t *testing.T) {
+	r, err := OpenTarball(writeTarball(t, map[string]string{
+		"src/Button.tsx": "export const Button = () => null",
+		"src/util.ts":    "export const x = 1",
+	}))
+	if err != nil {
+		t.Fatalf("open tarball: %v", err)
+	}
+	if got, ok := resolveFile(r, "src/Button"); !ok || got != "src/Button.tsx" {
+		t.Errorf("resolveFile(src/Button) = (%q,%v), want (src/Button.tsx,true)", got, ok)
+	}
+	if got, ok := resolveFile(r, "src/util"); !ok || got != "src/util.ts" {
+		t.Errorf("resolveFile(src/util) = (%q,%v), want (src/util.ts,true)", got, ok)
+	}
+}
+
 // TestResolvePackageImportField covers Node "imports" ("#"-prefixed) specifiers,
 // including condition selection: the browser-biased default must win over node.
 func TestResolvePackageImportField(t *testing.T) {
