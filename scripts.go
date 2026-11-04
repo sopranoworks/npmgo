@@ -39,7 +39,7 @@ func lifecycleScript(pj *PackageJSON, event string, has func(string) bool) strin
 		return s
 	}
 	if event == "install" && pj.Scripts["preinstall"] == "" &&
-		(pj.Gypfile == nil || *pj.Gypfile) && has("binding.gyp") {
+		string(pj.Gypfile) != "false" && has("binding.gyp") {
 		return defaultGypScript
 	}
 	return ""
@@ -80,22 +80,31 @@ func newBuilder(opts Options) *builder {
 	}
 }
 
-// readManifest reads a package.json both as the fields npmgo uses and as raw
-// JSON, which the script environment flattens.
+// readManifest reads what a build needs from a package.json, and the raw JSON,
+// which the script environment flattens. It looks at only those fields and takes
+// them as it finds them: "main": false and the like are common in published
+// packages, and are no reason to stop an install.
 func readManifest(dir string) (*PackageJSON, map[string]any, error) {
 	data, err := os.ReadFile(filepath.Join(dir, "package.json"))
 	if err != nil {
 		return nil, nil, err
 	}
-	var pj PackageJSON
-	if err := json.Unmarshal(data, &pj); err != nil {
-		return nil, nil, fmt.Errorf("parse package.json: %w", err)
-	}
 	var raw map[string]any
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return nil, nil, fmt.Errorf("parse package.json: %w", err)
 	}
-	return &pj, raw, nil
+	var fields struct {
+		Scripts scriptSet       `json:"scripts"`
+		Bin     json.RawMessage `json:"bin"`
+		Gypfile json.RawMessage `json:"gypfile"`
+	}
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return nil, nil, fmt.Errorf("parse package.json: %w", err)
+	}
+	pj := &PackageJSON{Scripts: fields.Scripts, Bin: fields.Bin, Gypfile: fields.Gypfile}
+	pj.Name, _ = raw["name"].(string)
+	pj.Version, _ = raw["version"].(string)
+	return pj, raw, nil
 }
 
 func hasFileIn(dir string) func(string) bool {
@@ -123,7 +132,10 @@ func (b *builder) loadNode(p Package) (*buildNode, error) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", p.Path, err)
+		// As npm: an unreadable manifest declares no scripts. It is said here,
+		// since it may well have had some.
+		b.opts.logf("  ⚠ %s: no scripts run or bins linked: %v", p.Path, err)
+		return nil, nil
 	}
 	return &buildNode{p: p, dir: dir, target: target, root: b.root, pj: pj, raw: raw}, nil
 }

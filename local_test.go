@@ -375,14 +375,14 @@ func TestInstallLinkRejectsUnsafePath(t *testing.T) {
 func TestInstallOptionalLocalFailureTolerated(t *testing.T) {
 	lp := newLocalProject(t)
 	lp.writeLock(t, `"node_modules/gone": {"version":"1.0.0","resolved":"file:vendor/gone.tgz","optional":true}`)
-	var logged []string
+	var logged lockedLog
 	opts := lp.options()
-	opts.Logf = func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) }
+	opts.Logf = logged.logf
 	if err := Install(opts); err != nil {
 		t.Fatalf("Install: %v", err)
 	}
-	if !strings.Contains(strings.Join(logged, "\n"), "gone@1.0.0 skipped (optional)") {
-		t.Errorf("not logged: %q", logged)
+	if !strings.Contains(logged.text(), "gone@1.0.0 skipped (optional)") {
+		t.Errorf("not logged:\n%s", logged.text())
 	}
 }
 

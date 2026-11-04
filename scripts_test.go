@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -27,6 +28,24 @@ func newScriptProject(t *testing.T) *scriptProject {
 	sp.log = filepath.Join(filepath.Dir(sp.root), "script.log")
 	t.Setenv("SCRIPT_LOG", sp.log)
 	return sp
+}
+
+// lockedLog collects Logf lines, which arrive concurrently.
+type lockedLog struct {
+	mu    sync.Mutex
+	lines []string
+}
+
+func (l *lockedLog) logf(format string, args ...any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.lines = append(l.lines, fmt.Sprintf(format, args...))
+}
+
+func (l *lockedLog) text() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return strings.Join(l.lines, "\n")
 }
 
 // logEvent is a script that records which package ran which event.
@@ -262,17 +281,17 @@ func TestIgnoreScriptsRunsNothingAndSaysSo(t *testing.T) {
 	writeAt(t, filepath.Join(sp.root, "package.json"), `{"name":"app","scripts":`+scriptsJSON("preinstall", "prepare")+`}`)
 	sp.writeLock(t, strings.Join(sp.entries, ","))
 
-	var logged []string
+	var logged lockedLog
 	opts := sp.options()
 	opts.IgnoreScripts = true
-	opts.Logf = func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) }
+	opts.Logf = logged.logf
 	if err := Install(opts); err != nil {
 		t.Fatalf("Install: %v", err)
 	}
 	if got := sp.events(t); got != nil {
 		t.Errorf("ran %q", got)
 	}
-	text := strings.Join(logged, "\n")
+	text := logged.text()
 	for _, want := range []string{"a@1.0.0: preinstall script not run", "a@1.0.0: postinstall script not run", "project: prepare script not run"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("log lacks %q:\n%s", want, text)
@@ -550,6 +569,48 @@ func TestCacheOnlyInstallScript(t *testing.T) {
 	}
 	if err := idx.ImportError("empty"); err != nil {
 		t.Errorf("with IgnoreScripts: %v", err)
+	}
+}
+
+// Published manifests are not all well formed: dunder-proto has "main": false.
+// None of that may stop an install, or stop the package resolving in CacheOnly.
+func TestOddManifests(t *testing.T) {
+	sp := newScriptProject(t)
+	sp.add(t, "node_modules/nomain", "nomain", `,"main":false,"scripts":`+scriptsJSON("postinstall"), "")
+	sp.add(t, "node_modules/oddscript", "oddscript", `,"scripts":{"test":7,"postinstall":"`+`echo oddscript >> \"$SCRIPT_LOG\""}`, "")
+	sp.add(t, "node_modules/oddgyp", "oddgyp", `,"gypfile":"yes","bin":7,"scripts":[]`, "")
+	body := []tarEntry{{name: "package.json", body: "not json"}}
+	tarball := makeTarball(t, body)
+	writeAt(t, filepath.Join(sp.root, "vendor", "broken.tgz"), string(tarball))
+	sp.addRaw(`"node_modules/broken": {"version":"1.0.0","resolved":"file:vendor/broken.tgz"}`)
+	sp.writeLock(t, strings.Join(sp.entries, ","))
+
+	var logged lockedLog
+	opts := sp.options()
+	opts.Logf = logged.logf
+	if err := Install(opts); err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	if got := sp.events(t); !equal(got, []string{"nomain postinstall", "oddscript"}) {
+		t.Errorf("ran %q", got)
+	}
+	if !strings.Contains(logged.text(), "node_modules/broken: no scripts run") {
+		t.Errorf("the unreadable manifest was not reported:\n%s", logged.text())
+	}
+}
+
+// The extra manifest fields must not make a package unresolvable that was
+// resolvable before they were read.
+func TestOddScriptsDoNotBreakResolution(t *testing.T) {
+	r, err := OpenTarball(writeTarball(t, map[string]string{
+		"package.json": `{"name":"x","main":"i.js","scripts":{"test":7},"gypfile":"yes","bin":7}`,
+		"i.js":         "x",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pj, err := r.ReadPackageJSON(); err != nil || pj.Main != "i.js" {
+		t.Errorf("pj = %+v, %v", pj, err)
 	}
 }
 

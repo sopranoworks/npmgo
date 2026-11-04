@@ -17,9 +17,27 @@ type PackageJSON struct {
 	Imports json.RawMessage `json:"imports"`
 	Browser json.RawMessage `json:"browser"`
 
-	Scripts map[string]string `json:"scripts"`
-	Bin     json.RawMessage   `json:"bin"`
-	Gypfile *bool             `json:"gypfile"` // false turns off the binding.gyp default
+	Scripts scriptSet       `json:"scripts"`
+	Bin     json.RawMessage `json:"bin"`
+	Gypfile json.RawMessage `json:"gypfile"` // false turns off the binding.gyp default
+}
+
+// scriptSet is the string-valued part of "scripts". Published manifests hold all
+// sorts of things; one odd value must not make the package unreadable.
+type scriptSet map[string]string
+
+func (s *scriptSet) UnmarshalJSON(data []byte) error {
+	var all map[string]any
+	if json.Unmarshal(data, &all) != nil {
+		return nil
+	}
+	*s = make(scriptSet, len(all))
+	for name, v := range all {
+		if script, ok := v.(string); ok {
+			(*s)[name] = script
+		}
+	}
+	return nil
 }
 
 // binEntries returns the package's executables by name. A plain string names
