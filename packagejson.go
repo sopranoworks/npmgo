@@ -22,6 +22,28 @@ type PackageJSON struct {
 	Gypfile json.RawMessage `json:"gypfile"` // false turns off the binding.gyp default
 }
 
+// UnmarshalJSON reads a manifest as it comes. Published packages hold all sorts of
+// things in these fields, such as dunder-proto's "main": false; a field that is
+// not a string counts as absent, and does not make the package unreadable.
+func (pj *PackageJSON) UnmarshalJSON(data []byte) error {
+	type plain PackageJSON
+	aux := struct {
+		*plain
+		Name    any `json:"name"`
+		Version any `json:"version"`
+		Main    any `json:"main"`
+		Module  any `json:"module"`
+	}{plain: (*plain)(pj)}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	pj.Name, _ = aux.Name.(string)
+	pj.Version, _ = aux.Version.(string)
+	pj.Main, _ = aux.Main.(string)
+	pj.Module, _ = aux.Module.(string)
+	return nil
+}
+
 // scriptSet is the string-valued part of "scripts". Published manifests hold all
 // sorts of things; one odd value must not make the package unreadable.
 type scriptSet map[string]string

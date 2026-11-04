@@ -614,6 +614,25 @@ func TestOddScriptsDoNotBreakResolution(t *testing.T) {
 	}
 }
 
+// "main": false is a package like any other in every mode: its entry falls back
+// to index.js, and neither caching nor resolution stops at it.
+func TestMainFalseResolves(t *testing.T) {
+	lp := newLocalProject(t)
+	tarball := makeTarball(t, []tarEntry{
+		{name: "package.json", body: `{"name":"nomain","version":"1.0.0","main":false,"module":7}`},
+		{name: "index.js", body: "x"},
+	})
+	writeAt(t, filepath.Join(lp.root, "vendor", "nomain.tgz"), string(tarball))
+	lp.writeLock(t, `"node_modules/nomain": {"version":"1.0.0","resolved":"file:vendor/nomain.tgz"}`)
+	idx, err := CachePackages(lp.options())
+	if err != nil {
+		t.Fatalf("CachePackages: %v", err)
+	}
+	if _, file, ok := idx.ResolveImport("nomain", "", ""); !ok || file != "index.js" {
+		t.Errorf("ResolveImport = (%q, %v)", file, ok)
+	}
+}
+
 func TestBinEntries(t *testing.T) {
 	cases := []struct {
 		pj   string

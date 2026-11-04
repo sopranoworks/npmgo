@@ -80,10 +80,8 @@ func newBuilder(opts Options) *builder {
 	}
 }
 
-// readManifest reads what a build needs from a package.json, and the raw JSON,
-// which the script environment flattens. It looks at only those fields and takes
-// them as it finds them: "main": false and the like are common in published
-// packages, and are no reason to stop an install.
+// readManifest reads a package.json both as the fields npmgo uses and as raw
+// JSON, which the script environment flattens.
 func readManifest(dir string) (*PackageJSON, map[string]any, error) {
 	data, err := os.ReadFile(filepath.Join(dir, "package.json"))
 	if err != nil {
@@ -93,18 +91,11 @@ func readManifest(dir string) (*PackageJSON, map[string]any, error) {
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return nil, nil, fmt.Errorf("parse package.json: %w", err)
 	}
-	var fields struct {
-		Scripts scriptSet       `json:"scripts"`
-		Bin     json.RawMessage `json:"bin"`
-		Gypfile json.RawMessage `json:"gypfile"`
-	}
-	if err := json.Unmarshal(data, &fields); err != nil {
+	var pj PackageJSON
+	if err := json.Unmarshal(data, &pj); err != nil {
 		return nil, nil, fmt.Errorf("parse package.json: %w", err)
 	}
-	pj := &PackageJSON{Scripts: fields.Scripts, Bin: fields.Bin, Gypfile: fields.Gypfile}
-	pj.Name, _ = raw["name"].(string)
-	pj.Version, _ = raw["version"].(string)
-	return pj, raw, nil
+	return &pj, raw, nil
 }
 
 func hasFileIn(dir string) func(string) bool {
