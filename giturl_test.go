@@ -46,9 +46,9 @@ func TestParseGitURL(t *testing.T) {
 		raw                 string
 		owner, repo, commit string
 	}{
-		{"git+ssh://git@github.com/sopranoworks/shoka.git#abc123", "sopranoworks", "shoka", "abc123"},
-		{"git+https://github.com/sopranoworks/shoka.git#deadbeef", "sopranoworks", "shoka", "deadbeef"},
-		{"git+https://github.com/owner/repo#c0ffee", "owner", "repo", "c0ffee"},
+		{"git+ssh://git@github.com/sopranoworks/shoka.git#aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "sopranoworks", "shoka", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+		{"git+https://github.com/sopranoworks/shoka.git#dddddddddddddddddddddddddddddddddddddddd", "sopranoworks", "shoka", "dddddddddddddddddddddddddddddddddddddddd"},
+		{"git+https://github.com/owner/repo#cccccccccccccccccccccccccccccccccccccccc", "owner", "repo", "cccccccccccccccccccccccccccccccccccccccc"},
 	}
 	for _, tc := range cases {
 		g, err := parseGitURL(tc.raw)
@@ -62,10 +62,12 @@ func TestParseGitURL(t *testing.T) {
 	}
 
 	bad := []string{
-		"https://registry.npmjs.org/react/-/react-18.0.0.tgz", // not a git URL
-		"git+ssh://git@github.com/owner/repo.git",             // no commit fragment
-		"git+https://gitlab.com/owner/repo.git#abc",           // unsupported host
-		"git+ssh://git@github.com/#abc",                       // no owner/repo
+		"https://registry.npmjs.org/react/-/react-18.0.0.tgz",                // not a git URL
+		"git+ssh://git@github.com/owner/repo.git",                            // no commit fragment
+		"git+https://gitlab.com/owner/repo.git#abc",                          // abbreviated hash
+		"git+https://gitlab.com/owner/repo.git#main",                         // moving ref
+		"git+https://gitlab.com/owner/repo.git#semver:^1.0.0",                // moving ref
+		"git+ssh://git@github.com/#aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", // no owner/repo
 	}
 	for _, raw := range bad {
 		if _, err := parseGitURL(raw); err == nil {
@@ -76,12 +78,12 @@ func TestParseGitURL(t *testing.T) {
 
 func TestGitCacheKeyDistinguishesSubpackages(t *testing.T) {
 	// Same commit, different package names must not collide in the cache.
-	a := gitCacheKey("abc123", "@shoka/web-core")
-	b := gitCacheKey("abc123", "@shoka/web-ui")
+	a := gitCacheKey("abc123", "@shoka/web-core", "")
+	b := gitCacheKey("abc123", "@shoka/web-ui", "")
 	if a == b {
 		t.Error("cache key collision for distinct package names on the same commit")
 	}
-	if a != gitCacheKey("abc123", "@shoka/web-core") {
+	if a != gitCacheKey("abc123", "@shoka/web-core", "") {
 		t.Error("cache key is not stable for the same inputs")
 	}
 }

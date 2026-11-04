@@ -99,6 +99,11 @@ need it, and the core installer stays dependency-free.
   `file:` directory is symlinked, or copied when the lock has no `link` entry
   for it (npm's `install-links`). Paths are relative to the lock file. In
   CacheOnly mode a tarball goes into the cache and a directory is read in place.
+- Git dependencies (`git+ssh://`, `git+https://`), in every mode, at the commit
+  in the lock, which must be a full hash: a branch or tag fails by name. Public
+  GitHub repositories need no `git`; other hosts and private repositories use the
+  `git` on `PATH` with your own credentials. A `::path:<dir>` in the URL selects
+  a monorepo subdirectory
 - Bundled dependencies (`inBundle`) come from inside their parent's tarball, in
   every mode, and are never fetched
 - An entry that cannot be installed fails the install by name; only an
@@ -113,8 +118,6 @@ need it, and the core installer stays dependency-free.
 - Requires a `package-lock.json`; it does not resolve dependencies from
   `package.json` or generate a lock file.
 - Does not run lifecycle scripts (`preinstall`, `postinstall`, etc.).
-- `npmgo install` does not install git dependencies yet: such an entry fails by
-  name. CacheOnly mode fetches them from GitHub.
 - Copying a `file:` directory takes every file except `node_modules` and `.git`;
   it does not apply `files` or `.npmignore`, as `npm pack` would.
 

@@ -356,15 +356,6 @@ func TestCachePackagesLocalFileThatIsNoTarball(t *testing.T) {
 	}
 }
 
-func TestInstallGitDependencyFailsByName(t *testing.T) {
-	lp := newLocalProject(t)
-	lp.writeLock(t, `"node_modules/g": {"version":"1.0.0","resolved":"git+ssh://git@github.com/o/r.git#abc"}`)
-	err := Install(lp.options())
-	if err == nil || !strings.Contains(err.Error(), "node_modules/g") || !strings.Contains(err.Error(), "not supported") {
-		t.Fatalf("err = %v, want a failure naming node_modules/g", err)
-	}
-}
-
 // A lock path that climbs out of node_modules must not reach the removal that
 // replacing a link does.
 func TestInstallLinkRejectsUnsafePath(t *testing.T) {

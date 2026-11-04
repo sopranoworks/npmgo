@@ -209,11 +209,11 @@ func installOne(c *client, ca *cache, p Package, opts Options) (pkgStatus, error
 	if err := removeLink(target); err != nil {
 		return statusDownloaded, err
 	}
+	if isGitURL(p.Resolved) {
+		return installGit(c, ca, p, target)
+	}
 	if alreadyInstalled(target, p.Version) {
 		return statusSkipped, nil
-	}
-	if isGitURL(p.Resolved) {
-		return statusDownloaded, fmt.Errorf("git dependency %q is not supported by install", p.Resolved)
 	}
 
 	p, err := c.resolveSource(p)
@@ -240,6 +240,25 @@ func installOne(c *client, ca *cache, p Package, opts Options) (pkgStatus, error
 		return statusDownloaded, fmt.Errorf("extract: %w", err)
 	}
 	return statusDownloaded, nil
+}
+
+// installGit installs a git dependency from the cache, through the same path
+// CachePackages uses. It has no already-installed shortcut: a git package's
+// version often stays the same from one commit to the next, and the commit in
+// the lock is the one that must be on disk. A cached one costs only the extraction.
+func installGit(c *client, ca *cache, p Package, target string) (pkgStatus, error) {
+	tpath, st, err := ensureCachedGit(c, ca, p)
+	if err != nil {
+		return statusDownloaded, err
+	}
+	data, err := os.ReadFile(tpath)
+	if err != nil {
+		return st, err
+	}
+	if err := extractPackage(data, target); err != nil {
+		return st, fmt.Errorf("extract: %w", err)
+	}
+	return st, nil
 }
 
 // alreadyInstalled reports whether targetPath holds a package.json whose

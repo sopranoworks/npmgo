@@ -259,9 +259,9 @@ func cachePackage(c *client, ca *cache, p Package, root string) (CachedPackage, 
 // ensureCached makes sure a package's tarball is in the content-addressed
 // cache, downloading and verifying it on a miss, and returns its cache path.
 func ensureCached(c *client, ca *cache, p Package) (string, pkgStatus, error) {
-	// Dependencies installed straight from a GitHub commit carry a git+ URL and
-	// no registry integrity; they are downloaded from codeload and repacked as
-	// a standard npm tarball rather than looked up on the registry.
+	// Dependencies installed straight from a commit carry a git+ URL and no
+	// registry integrity; they are fetched and repacked as a standard npm
+	// tarball rather than looked up on the registry.
 	if isGitURL(p.Resolved) {
 		return ensureCachedGit(c, ca, p)
 	}
@@ -287,12 +287,11 @@ func ensureCached(c *client, ca *cache, p Package) (string, pkgStatus, error) {
 	return tpath, statusDownloaded, nil
 }
 
-// ensureCachedGit resolves a git+ dependency: it downloads the pinned GitHub
-// archive from codeload, extracts the package's subtree (matching the lockfile
-// name against each package.json for monorepos), repacks it as a standard npm
-// tarball, and stores it in the content-addressed cache. The cache key is
-// derived from the commit and package name, so a second run is a plain cache
-// hit with no download.
+// ensureCachedGit resolves a git+ dependency: it fetches the pinned commit,
+// extracts the package's subtree (the one the URL names, or the one matching the
+// lockfile name for a monorepo), repacks it as a standard npm tarball, and stores
+// it in the cache. The cache key is derived from the commit, package name and
+// subdirectory, so a second run is a plain cache hit with no fetch.
 func ensureCachedGit(c *client, ca *cache, p Package) (string, pkgStatus, error) {
 	ref, err := parseGitURL(p.Resolved)
 	if err != nil {
@@ -303,7 +302,7 @@ func ensureCachedGit(c *client, ca *cache, p Package) (string, pkgStatus, error)
 		name = packageName(p.Path)
 	}
 
-	key := gitCacheKey(ref.commit, name)
+	key := gitCacheKey(ref.commit, name, ref.subdir)
 	tpath, ok := ca.path(key)
 	if !ok {
 		return "", 0, fmt.Errorf("cache unavailable; cannot cache git dependency %q", p.Resolved)
@@ -312,12 +311,11 @@ func ensureCachedGit(c *client, ca *cache, p Package) (string, pkgStatus, error)
 		return tpath, statusCached, nil
 	}
 
-	url := ref.codeloadURL(c.codeloadBase)
-	repoTarball, err := c.fetchRetry(url)
+	repoTarball, err := c.fetchGitTree(ref)
 	if err != nil {
-		return "", 0, fmt.Errorf("download git dependency %s: %w", url, err)
+		return "", 0, fmt.Errorf("git dependency %q: %w", p.Resolved, err)
 	}
-	npmTarball, err := repackGitSubdir(repoTarball, name)
+	npmTarball, err := repackGitSubdir(repoTarball, name, ref)
 	if err != nil {
 		return "", 0, fmt.Errorf("repack git dependency %q: %w", p.Resolved, err)
 	}
