@@ -26,7 +26,13 @@ type Options struct {
 	Concurrency  int    // default: 8
 	Production   bool   // skip devDependencies when true
 	CacheOnly    bool   // download tarballs to cache without extracting (see CachePackages)
-	Timeout      time.Duration
+
+	// IgnoreScripts runs no lifecycle script, as npm's --ignore-scripts. Scripts
+	// left unrun are logged. In CacheOnly mode it also lets a package with an
+	// install script be bundled as it is.
+	IgnoreScripts bool
+
+	Timeout time.Duration
 
 	// Logf, when set, receives human-readable progress lines, including
 	// per-package cache/download/skip status. It may be called
@@ -75,6 +81,8 @@ const (
 // are skipped, otherwise the tarball is taken from the cache or downloaded,
 // verified, cached, and extracted into opts.TargetDir. Local dependencies are
 // installed from their path, relative to the lock file (see installLocal).
+// Lifecycle scripts then run as npm runs them, unless opts.IgnoreScripts says
+// otherwise (see builder); a script needs node on PATH.
 //
 // Optional-dependency failures are logged and tolerated; any other package
 // failure aborts the install and is returned.
@@ -96,6 +104,13 @@ func Install(opts Options) error {
 	total := len(work)
 	opts.logf("npmgo install — %d package(s)", total)
 
+	// The project's preinstall comes before anything is unpacked, so it cannot
+	// rely on node_modules; npm documents it so.
+	b := newBuilder(opts)
+	if err := b.runRootEvents("preinstall"); err != nil {
+		return err
+	}
+
 	c := newClient(RegistryConfig{URL: opts.Registry, Token: opts.Token}, opts.Timeout)
 	ca := newCache(opts.CacheDir)
 
@@ -104,6 +119,7 @@ func Install(opts Options) error {
 		wg         sync.WaitGroup
 		mu         sync.Mutex
 		firstErr   error
+		fresh      = make(map[string]bool)
 		cached     atomic.Int64
 		downloaded atomic.Int64
 		local      atomic.Int64
@@ -128,7 +144,14 @@ func Install(opts Options) error {
 			defer wg.Done()
 			defer func() { <-sem }()
 
+			target := installTarget(filepath.Dir(opts.LockfilePath), opts.TargetDir, p.Path)
+			_, statErr := os.Stat(filepath.Join(target, "package.json"))
 			st, err := installOne(c, ca, p, opts)
+			if statErr != nil {
+				mu.Lock()
+				fresh[p.Path] = true
+				mu.Unlock()
+			}
 			name := packageName(p.Path)
 			if err != nil {
 				if p.Optional {
@@ -164,6 +187,12 @@ func Install(opts Options) error {
 		return firstErr
 	}
 	if err := checkBundled(work, opts); err != nil {
+		return err
+	}
+	if err := b.buildPackages(work, fresh); err != nil {
+		return err
+	}
+	if err := b.runRootEvents(rootEvents...); err != nil {
 		return err
 	}
 	opts.logf("Done: %d packages (%d cached, %d downloaded, %d local, %d already installed)",

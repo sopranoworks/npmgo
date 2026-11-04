@@ -16,6 +16,31 @@ type PackageJSON struct {
 	Exports json.RawMessage `json:"exports"`
 	Imports json.RawMessage `json:"imports"`
 	Browser json.RawMessage `json:"browser"`
+
+	Scripts map[string]string `json:"scripts"`
+	Bin     json.RawMessage   `json:"bin"`
+	Gypfile *bool             `json:"gypfile"` // false turns off the binding.gyp default
+}
+
+// binEntries returns the package's executables by name. A plain string names
+// one, called after the package without its scope.
+func (pj *PackageJSON) binEntries() map[string]string {
+	if len(pj.Bin) == 0 {
+		return nil
+	}
+	var one string
+	if json.Unmarshal(pj.Bin, &one) == nil {
+		name := pj.Name[strings.LastIndex(pj.Name, "/")+1:]
+		if one == "" || name == "" {
+			return nil
+		}
+		return map[string]string{name: one}
+	}
+	var many map[string]string
+	if json.Unmarshal(pj.Bin, &many) != nil {
+		return nil
+	}
+	return many
 }
 
 // conditionPriority is the order in which export/condition keys are tried.

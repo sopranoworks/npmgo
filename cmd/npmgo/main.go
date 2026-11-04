@@ -5,7 +5,7 @@
 //
 //	npmgo install [--production] [--cache-dir DIR] [--registry URL]
 //	              [--token TOKEN] [--concurrency N] [--lockfile PATH]
-//	              [--target DIR]
+//	              [--target DIR] [--ignore-scripts]
 package main
 
 import (
@@ -47,6 +47,7 @@ func runInstall(args []string) int {
 		lockfile    = fs.String("lockfile", "package-lock.json", "path to package-lock.json")
 		target      = fs.String("target", "node_modules", "install directory")
 		timeout     = fs.Duration("timeout", 30*time.Second, "per-download timeout")
+		noScripts   = fs.Bool("ignore-scripts", false, "do not run lifecycle scripts")
 	)
 	fs.Parse(args)
 
@@ -59,6 +60,9 @@ func runInstall(args []string) int {
 		Concurrency:  *concurrency,
 		Production:   *production,
 		Timeout:      *timeout,
+
+		IgnoreScripts: *noScripts,
+
 		Logf: func(format string, args ...any) {
 			fmt.Printf(format+"\n", args...)
 		},
@@ -86,5 +90,6 @@ Flags:
   --lockfile PATH      path to package-lock.json (default package-lock.json)
   --target DIR         install directory (default node_modules)
   --timeout DURATION   per-download timeout (default 30s)
+  --ignore-scripts     do not run lifecycle scripts
 `)
 }

@@ -23,6 +23,10 @@ type Package struct {
 	Link         bool              // Resolved is a local path that npm links: a directory is symlinked rather than copied
 	InBundle     bool              // shipped inside a parent package's tarball; never fetched
 	BundledIn    string            // lock path of the parent whose tarball holds an InBundle package; empty if the lock has none
+	Peer         bool              // peer dependency, as exposed to scripts
+	DevOptional  bool              // reached through both dev and optional paths, as exposed to scripts
+	OS           []string          // platforms the package supports, from the lock
+	CPU          []string          // architectures the package supports, from the lock
 }
 
 // rawLockfile mirrors the on-disk package-lock.json structure for
@@ -46,6 +50,10 @@ type rawLockPackage struct {
 	Optional             bool              `json:"optional"`
 	Link                 bool              `json:"link"`
 	InBundle             bool              `json:"inBundle"`
+	Peer                 bool              `json:"peer"`
+	DevOptional          bool              `json:"devOptional"`
+	OS                   []string          `json:"os"`
+	CPU                  []string          `json:"cpu"`
 }
 
 // rawLockDep is an entry in the legacy v1 "dependencies" tree.
@@ -119,6 +127,10 @@ func ParseLockfile(data []byte) ([]Package, error) {
 				Optional:     p.Optional,
 				Link:         p.Link,
 				InBundle:     p.InBundle,
+				Peer:         p.Peer,
+				DevOptional:  p.DevOptional,
+				OS:           p.OS,
+				CPU:          p.CPU,
 			})
 		}
 	case len(lf.Dependencies) > 0:

@@ -22,6 +22,8 @@ type CachedPackage struct {
 	Dir         string // local directory dependency's path; TarballPath is empty
 	Subdir      string // package-relative directory of a bundled package inside TarballPath or Dir's parent package
 	Integrity   string
+
+	prepared bool // a git or directory dependency, which npm would prepare from source
 }
 
 // PackageIndex maps import names to their cached tarballs and lazily opens
@@ -32,6 +34,8 @@ type PackageIndex struct {
 
 	mu      sync.Mutex
 	readers map[string]*TarballReader
+
+	ignoreScripts bool // a package with an install script is served regardless
 }
 
 // CachePackages parses the lock file and ensures every (non-skipped) package
@@ -39,6 +43,11 @@ type PackageIndex struct {
 // never extracts to disk and creates no node_modules directory. The returned
 // PackageIndex maps each package's import name to its cached tarball, or to
 // its directory for a local directory dependency (see cacheLocal).
+//
+// There is no node_modules here for a package's install script to run in, so a
+// package with one cannot be built. It is cached like any other, since most are
+// tooling that is never imported, and fails by name when it is imported: see
+// ImportError. opts.IgnoreScripts serves it unbuilt instead.
 //
 // CachePackages forces CacheOnly behaviour regardless of opts.CacheOnly.
 func CachePackages(opts Options) (*PackageIndex, error) {
@@ -124,8 +133,9 @@ func CachePackages(opts Options) (*PackageIndex, error) {
 	}
 
 	idx := &PackageIndex{
-		Packages: make(map[string]CachedPackage),
-		readers:  make(map[string]*TarballReader),
+		Packages:      make(map[string]CachedPackage),
+		readers:       make(map[string]*TarballReader),
+		ignoreScripts: opts.IgnoreScripts,
 	}
 	// dedupePackages already collapsed each import name to a single entry, so
 	// names here are unique.
@@ -250,10 +260,17 @@ func betterPackage(a, b Package) bool {
 func cachePackage(c *client, ca *cache, p Package, root string) (CachedPackage, pkgStatus, error) {
 	if isLocal(p) {
 		cp, err := cacheLocal(ca, p, root)
+		cp.prepared = cp.Dir != ""
 		return cp, statusLocal, err
 	}
 	tpath, st, err := ensureCached(c, ca, p)
-	return CachedPackage{Name: packageName(p.Path), Version: p.Version, TarballPath: tpath, Integrity: p.Integrity}, st, err
+	return CachedPackage{
+		Name:        packageName(p.Path),
+		Version:     p.Version,
+		TarballPath: tpath,
+		Integrity:   p.Integrity,
+		prepared:    isGitURL(p.Resolved),
+	}, st, err
 }
 
 // ensureCached makes sure a package's tarball is in the content-addressed
@@ -325,7 +342,9 @@ func ensureCachedGit(c *client, ca *cache, p Package) (string, pkgStatus, error)
 	return tpath, statusDownloaded, nil
 }
 
-// Reader returns the (cached) TarballReader for a package by import name.
+// Reader returns the (cached) TarballReader for a package by import name. A
+// package with an install script that cannot run here is an error, naming the
+// package and the script, unless the index ignores scripts.
 func (idx *PackageIndex) Reader(name string) (*TarballReader, error) {
 	idx.mu.Lock()
 	defer idx.mu.Unlock()
@@ -349,8 +368,40 @@ func (idx *PackageIndex) Reader(name string) (*TarballReader, error) {
 	if cp.Subdir != "" {
 		r = r.sub(cp.Subdir)
 	}
+	if !idx.ignoreScripts {
+		if err := checkUnbuilt(name, r, cp.prepared); err != nil {
+			return nil, err
+		}
+	}
 	idx.readers[name] = r
 	return r, nil
+}
+
+// checkUnbuilt fails for a package whose install script CacheOnly mode cannot run.
+func checkUnbuilt(name string, r *TarballReader, prepared bool) error {
+	pj, err := r.ReadPackageJSON()
+	if err != nil {
+		return nil // no manifest to hold a script; resolution reports the rest
+	}
+	event, script := unrunScript(pj, r.has, prepared)
+	if event == "" {
+		return nil
+	}
+	return fmt.Errorf("package %q has a %s script (%q), which cannot run without node_modules, so it may be incomplete; "+
+		"install it with npmgo install, or set IgnoreScripts to bundle it as it is", name, event, script)
+}
+
+// ImportError reports why a bare import of a package in the index cannot be
+// served. ResolveImport reports a miss so that a caller can fall back to another
+// resolver; a package that is here but must not be used should instead stop the
+// build, by name. It is nil for a package the index does not hold.
+func (idx *PackageIndex) ImportError(spec string) error {
+	name, _ := splitSpecifier(spec)
+	if _, ok := idx.Packages[name]; !ok {
+		return nil
+	}
+	_, err := idx.Reader(name)
+	return err
 }
 
 // ResolveImport resolves an import specifier to a concrete file inside a

@@ -51,6 +51,9 @@ func New(index *npmgo.PackageIndex) api.Plugin {
 				// Bare import (from the entry point or from a cached module):
 				// resolve the package entry / subpath from the index.
 				if isBare(args.Path) {
+					if err := index.ImportError(args.Path); err != nil {
+						return api.OnResolveResult{}, err
+					}
 					p, f, ok := index.ResolveImport(args.Path, "", "")
 					if !ok {
 						return api.OnResolveResult{}, nil // let esbuild try

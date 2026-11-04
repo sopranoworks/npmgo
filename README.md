@@ -24,6 +24,7 @@ Run in a directory containing `package-lock.json`:
 npmgo install                          # install everything into ./node_modules
 npmgo install --production             # skip devDependencies
 npmgo install --cache-dir /tmp/cache   # use a specific tarball cache
+npmgo install --ignore-scripts         # run no lifecycle scripts
 ```
 
 Other flags: `--registry URL`, `--token TOKEN` (private registries),
@@ -65,6 +66,11 @@ index, err := npmgo.CachePackages(npmgo.Options{
 // No node_modules is created.
 ```
 
+A package with an install script cannot be built here, as there is no
+`node_modules` for it to run in. It is cached, and fails by name if it is
+imported, rather than being bundled incomplete. Most such packages are tooling
+that is never imported. Set `IgnoreScripts: true` to bundle it as it is.
+
 ### esbuild plugin
 
 ```go
@@ -104,6 +110,12 @@ need it, and the core installer stays dependency-free.
   GitHub repositories need no `git`; other hosts and private repositories use the
   `git` on `PATH` with your own credentials. A `::path:<dir>` in the URL selects
   a monorepo subdirectory
+- Lifecycle scripts, in npm's order and environment: `preinstall`, `install` and
+  `postinstall` of each package (`node-gyp rebuild` for a `binding.gyp`), `prepare`
+  of links, and the project's own. **A script is arbitrary code from the package**;
+  `--ignore-scripts` turns them off, and lists what it left unrun. Scripts need
+  `node` on `PATH`; an install with none to run does not
+- `node_modules/.bin` links
 - Bundled dependencies (`inBundle`) come from inside their parent's tarball, in
   every mode, and are never fetched
 - An entry that cannot be installed fails the install by name; only an
@@ -117,7 +129,10 @@ need it, and the core installer stays dependency-free.
 
 - Requires a `package-lock.json`; it does not resolve dependencies from
   `package.json` or generate a lock file.
-- Does not run lifecycle scripts (`preinstall`, `postinstall`, etc.).
+- A `git` dependency with a `prepare` or `prepack` script fails by name: npm would
+  build it with the repository's devDependencies, which the lock does not record.
+  `--ignore-scripts` installs it unbuilt.
+- `bin` is read from `package.json`; `directories.bin` is not.
 - Copying a `file:` directory takes every file except `node_modules` and `.git`;
   it does not apply `files` or `.npmignore`, as `npm pack` would.
 
