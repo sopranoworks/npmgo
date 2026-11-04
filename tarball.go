@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path"
 	"sort"
@@ -62,12 +63,35 @@ func OpenTarball(path string) (*TarballReader, error) {
 		files[name] = data
 	}
 
+	return newTarballReader(files), nil
+}
+
+// openDir indexes a package directory the way OpenTarball indexes a tarball, so
+// that a local directory dependency is read like any other package.
+func openDir(dir string) (*TarballReader, error) {
+	files := make(map[string][]byte)
+	err := walkPackageDir(dir, func(rel, full string, _ fs.FileMode) error {
+		data, err := os.ReadFile(full)
+		if err != nil {
+			return err
+		}
+		files[rel] = data
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return newTarballReader(files), nil
+}
+
+// newTarballReader builds a reader over package-relative files.
+func newTarballReader(files map[string][]byte) *TarballReader {
 	paths := make([]string, 0, len(files))
 	for p := range files {
 		paths = append(paths, p)
 	}
 	sort.Strings(paths)
-	return &TarballReader{files: files, paths: paths}, nil
+	return &TarballReader{files: files, paths: paths}
 }
 
 // ReadFile returns the contents of a single package-relative file. Leading

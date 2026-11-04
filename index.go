@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -12,11 +13,13 @@ import (
 )
 
 // CachedPackage describes one package whose tarball lives in the cache but
-// is not extracted to a node_modules directory.
+// is not extracted to a node_modules directory. A local directory dependency
+// has no tarball; it is read from Dir.
 type CachedPackage struct {
 	Name        string // import name, e.g. "react" or "@scope/pkg"
 	Version     string
 	TarballPath string // path to the .tgz in the cache
+	Dir         string // local directory dependency's path; TarballPath is empty
 	Integrity   string
 }
 
@@ -33,7 +36,8 @@ type PackageIndex struct {
 // CachePackages parses the lock file and ensures every (non-skipped) package
 // tarball is present in the cache, downloading and verifying as needed. It
 // never extracts to disk and creates no node_modules directory. The returned
-// PackageIndex maps each package's import name to its cached tarball.
+// PackageIndex maps each package's import name to its cached tarball, or to
+// its directory for a local directory dependency (see cacheLocal).
 //
 // CachePackages forces CacheOnly behaviour regardless of opts.CacheOnly.
 func CachePackages(opts Options) (*PackageIndex, error) {
@@ -59,6 +63,7 @@ func CachePackages(opts Options) (*PackageIndex, error) {
 		firstErr   error
 		cached     atomic.Int64
 		downloaded atomic.Int64
+		local      atomic.Int64
 		results    = make([]CachedPackage, len(pkgs))
 		ok         = make([]bool, len(pkgs))
 	)
@@ -80,7 +85,7 @@ func CachePackages(opts Options) (*PackageIndex, error) {
 			defer wg.Done()
 			defer func() { <-sem }()
 
-			tpath, st, err := ensureCached(c, ca, p)
+			cp, st, err := cachePackage(c, ca, p, filepath.Dir(opts.LockfilePath))
 			name := packageName(p.Path)
 			if err != nil {
 				if p.Optional {
@@ -94,12 +99,16 @@ func CachePackages(opts Options) (*PackageIndex, error) {
 				mu.Unlock()
 				return
 			}
-			results[i] = CachedPackage{Name: name, Version: p.Version, TarballPath: tpath, Integrity: p.Integrity}
+			results[i] = cp
 			ok[i] = true
-			if st == statusCached {
+			switch st {
+			case statusCached:
 				cached.Add(1)
 				opts.logf("  ✓ %s@%s (cached)", name, p.Version)
-			} else {
+			case statusLocal:
+				local.Add(1)
+				opts.logf("  ✓ %s@%s (local)", name, p.Version)
+			default:
 				downloaded.Add(1)
 				opts.logf("  ✓ %s@%s (downloaded)", name, p.Version)
 			}
@@ -124,7 +133,7 @@ func CachePackages(opts Options) (*PackageIndex, error) {
 		idx.Packages[results[i].Name] = results[i]
 	}
 
-	opts.logf("Cached: %d packages (%d cached, %d downloaded)", len(idx.Packages), cached.Load(), downloaded.Load())
+	opts.logf("Cached: %d packages (%d cached, %d downloaded, %d local)", len(idx.Packages), cached.Load(), downloaded.Load(), local.Load())
 	return idx, nil
 }
 
@@ -158,6 +167,17 @@ func betterPackage(a, b Package) bool {
 		return a.Resolved != ""
 	}
 	return pkgDepth(a.Path) < pkgDepth(b.Path)
+}
+
+// cachePackage makes one package available to the index, from its local path
+// or through the cache. root is the directory holding the lock file.
+func cachePackage(c *client, ca *cache, p Package, root string) (CachedPackage, pkgStatus, error) {
+	if isLocal(p) {
+		cp, err := cacheLocal(ca, p, root)
+		return cp, statusLocal, err
+	}
+	tpath, st, err := ensureCached(c, ca, p)
+	return CachedPackage{Name: packageName(p.Path), Version: p.Version, TarballPath: tpath, Integrity: p.Integrity}, st, err
 }
 
 // ensureCached makes sure a package's tarball is in the content-addressed
@@ -260,7 +280,13 @@ func (idx *PackageIndex) Reader(name string) (*TarballReader, error) {
 	if !ok {
 		return nil, fmt.Errorf("package not in index: %s", name)
 	}
-	r, err := OpenTarball(cp.TarballPath)
+	var r *TarballReader
+	var err error
+	if cp.Dir != "" {
+		r, err = openDir(cp.Dir)
+	} else {
+		r, err = OpenTarball(cp.TarballPath)
+	}
 	if err != nil {
 		return nil, err
 	}

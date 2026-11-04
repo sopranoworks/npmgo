@@ -15,11 +15,12 @@ type Package struct {
 	Path         string            // install path, e.g. "node_modules/react"
 	Name         string            // published registry name; differs from the install path basename for npm aliases (install "string-width-cjs" -> published "string-width"). Empty when it matches.
 	Version      string            // resolved version
-	Resolved     string            // tarball URL
+	Resolved     string            // tarball URL, git URL, or local path (see Link)
 	Integrity    string            // subresource integrity, e.g. "sha512-..."
 	Dependencies map[string]string // declared dependencies (informational)
 	Dev          bool              // development-only dependency
 	Optional     bool              // optional dependency (failure is non-fatal)
+	Link         bool              // Resolved is a local path that npm links: a directory is symlinked rather than copied
 }
 
 // rawLockfile mirrors the on-disk package-lock.json structure for
@@ -51,6 +52,7 @@ type rawLockDep struct {
 	Integrity    string                `json:"integrity"`
 	Dev          bool                  `json:"dev"`
 	Optional     bool                  `json:"optional"`
+	Bundled      bool                  `json:"bundled"`
 	Requires     map[string]string     `json:"requires"`
 	Dependencies map[string]rawLockDep `json:"dependencies"`
 }
@@ -65,11 +67,15 @@ func ParseLockfileFile(path string) ([]Package, error) {
 }
 
 // ParseLockfile parses package-lock.json bytes into the set of packages
-// that must be downloaded. It supports lockfileVersion 1, 2 and 3.
+// that must be installed. It supports lockfileVersion 1, 2 and 3.
 //
 // The v2/v3 "packages" map is preferred when present; otherwise the
-// legacy v1 "dependencies" tree is walked. The root entry, and any
-// file:/link: local references, are skipped.
+// legacy v1 "dependencies" tree is walked. Every dependency is returned,
+// whatever its source, for the install to satisfy or fail on by name. The only
+// entries left out are those that install nothing of their own: the root
+// project, the source directories of the project and of its links (which are
+// recorded outside node_modules), and v1 packages bundled in their parent's
+// tarball.
 func ParseLockfile(data []byte) ([]Package, error) {
 	var lf rawLockfile
 	if err := json.Unmarshal(data, &lf); err != nil {
@@ -83,21 +89,22 @@ func ParseLockfile(data []byte) ([]Package, error) {
 			if path == "" {
 				continue // the root project itself
 			}
-			if p.Link || isLocalRef(p.Resolved) {
-				continue
-			}
 			// Only entries installed under a node_modules/ directory are
-			// downloadable registry dependencies; workspace source dirs
-			// (e.g. "web", "packages/foo") have a version but live in the
-			// repo and must not be fetched.
+			// dependencies; workspace and link source dirs (e.g. "web",
+			// "packages/foo") have a version but live in the repo and must
+			// not be fetched.
 			if !strings.Contains(path, "node_modules/") {
 				continue
 			}
-			// A registry dependency needs at least a version so its tarball
-			// can be located (directly via Resolved, or from the registry
-			// when the lockfile omits it, as npm workspace entries do).
-			if p.Resolved == "" && p.Version == "" {
-				continue
+			// A link entry records only where it points; its version and
+			// flags are on the entry for that directory.
+			if p.Link {
+				t := lf.Packages[strings.TrimPrefix(p.Resolved, "file:")]
+				p.Version = t.Version
+				p.Dependencies = t.Dependencies
+				p.OptionalDependencies = t.OptionalDependencies
+				p.Dev = p.Dev || t.Dev
+				p.Optional = p.Optional || t.Optional
 			}
 			pkgs = append(pkgs, Package{
 				Path:         path,
@@ -108,6 +115,7 @@ func ParseLockfile(data []byte) ([]Package, error) {
 				Dependencies: mergeDeps(p.Dependencies, p.OptionalDependencies),
 				Dev:          p.Dev,
 				Optional:     p.Optional,
+				Link:         p.Link,
 			})
 		}
 	case len(lf.Dependencies) > 0:
@@ -122,19 +130,25 @@ func ParseLockfile(data []byte) ([]Package, error) {
 }
 
 // collectLegacyDeps walks the recursive v1 "dependencies" tree, building
-// the nested node_modules install paths.
+// the nested node_modules install paths. A v1 lock records a local or git
+// source in "version" rather than "resolved", and npm links a local directory.
 func collectLegacyDeps(deps map[string]rawLockDep, prefix string, out *[]Package) {
 	for name, d := range deps {
 		path := prefix + "node_modules/" + name
-		if d.Resolved != "" && !isLocalRef(d.Resolved) {
+		resolved, version := d.Resolved, d.Version
+		if resolved == "" && (isLocalRef(version) || isGitURL(version)) {
+			resolved, version = version, ""
+		}
+		if !d.Bundled {
 			*out = append(*out, Package{
 				Path:         path,
-				Version:      d.Version,
-				Resolved:     d.Resolved,
+				Version:      version,
+				Resolved:     resolved,
 				Integrity:    d.Integrity,
 				Dependencies: d.Requires,
 				Dev:          d.Dev,
 				Optional:     d.Optional,
+				Link:         isLocalRef(resolved),
 			})
 		}
 		if len(d.Dependencies) > 0 {

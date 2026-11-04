@@ -15,12 +15,12 @@ func TestParseLockfileV3(t *testing.T) {
 		byPath[p.Path] = p
 	}
 
-	// Root ("") and the file:/link: local-pkg must be skipped.
-	if _, ok := byPath["node_modules/local-pkg"]; ok {
-		t.Error("link: package should be skipped")
+	// Root ("") is left out; the local-pkg link is a dependency like the rest.
+	if lp := byPath["node_modules/local-pkg"]; !lp.Link || lp.Resolved != "file:../local-pkg" {
+		t.Errorf("local-pkg = %+v, want a link to file:../local-pkg", lp)
 	}
-	if len(pkgs) != 4 {
-		t.Fatalf("expected 4 downloadable packages, got %d: %v", len(pkgs), keys(byPath))
+	if len(pkgs) != 5 {
+		t.Fatalf("expected 5 packages, got %d: %v", len(pkgs), keys(byPath))
 	}
 
 	isOdd, ok := byPath["node_modules/is-odd"]

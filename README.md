@@ -94,6 +94,13 @@ need it, and the core installer stays dependency-free.
 - Content-addressed tarball cache, keyed by integrity hash
 - Skips packages already installed at the locked version
 - Scoped packages (`@scope/name`) and nested `node_modules`
+- Local dependencies, in every mode: a `file:` tarball is verified against the
+  lock's `integrity` when it has one and installed like a registry tarball; a
+  `file:` directory is symlinked, or copied when the lock has no `link` entry
+  for it (npm's `install-links`). Paths are relative to the lock file. In
+  CacheOnly mode a tarball goes into the cache and a directory is read in place.
+- An entry that cannot be installed fails the install by name; only an
+  `optional` entry is tolerated, and that is logged
 - Concurrent downloads
 - Private registry support via Bearer token
 - Cache-only mode + esbuild plugin: bundle a frontend straight from the
@@ -104,6 +111,10 @@ need it, and the core installer stays dependency-free.
 - Requires a `package-lock.json`; it does not resolve dependencies from
   `package.json` or generate a lock file.
 - Does not run lifecycle scripts (`preinstall`, `postinstall`, etc.).
+- `npmgo install` does not install git dependencies yet: such an entry fails by
+  name. CacheOnly mode fetches them from GitHub.
+- Copying a `file:` directory takes every file except `node_modules` and `.git`;
+  it does not apply `files` or `.npmignore`, as `npm pack` would.
 
 ## License
 

@@ -212,12 +212,12 @@ func TestInstallRequiredFailureAborts(t *testing.T) {
 
 func TestInstallTargetMapping(t *testing.T) {
 	// Nested node_modules paths map correctly onto a custom target dir.
-	got := installTarget("node_modules", "node_modules/a/node_modules/b")
+	got := installTarget(".", "node_modules", "node_modules/a/node_modules/b")
 	want := filepath.Join("node_modules", "a", "node_modules", "b")
 	if got != want {
 		t.Errorf("installTarget = %q, want %q", got, want)
 	}
-	if got := installTarget("vendor", "node_modules/react"); got != filepath.Join("vendor", "react") {
+	if got := installTarget(".", "vendor", "node_modules/react"); got != filepath.Join("vendor", "react") {
 		t.Errorf("custom target mapping = %q", got)
 	}
 }

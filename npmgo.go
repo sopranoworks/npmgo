@@ -67,12 +67,14 @@ const (
 	statusSkipped    pkgStatus = iota // already installed at the wanted version
 	statusCached                      // tarball read from the local cache
 	statusDownloaded                  // tarball fetched over HTTP
+	statusLocal                       // installed from a local path (file: or link)
 )
 
 // Install reads the lock file referenced by opts, then resolves every
 // (non-skipped) package: packages already installed at the correct version
 // are skipped, otherwise the tarball is taken from the cache or downloaded,
-// verified, cached, and extracted into opts.TargetDir.
+// verified, cached, and extracted into opts.TargetDir. Local dependencies are
+// installed from their path, relative to the lock file (see installLocal).
 //
 // Optional-dependency failures are logged and tolerated; any other package
 // failure aborts the install and is returned.
@@ -104,6 +106,7 @@ func Install(opts Options) error {
 		firstErr   error
 		cached     atomic.Int64
 		downloaded atomic.Int64
+		local      atomic.Int64
 		skipped    atomic.Int64
 	)
 
@@ -145,6 +148,9 @@ func Install(opts Options) error {
 			case statusDownloaded:
 				downloaded.Add(1)
 				opts.logf("  ✓ %s@%s (installed)", name, p.Version)
+			case statusLocal:
+				local.Add(1)
+				opts.logf("  ✓ %s@%s (local)", name, p.Version)
 			}
 		}(p)
 	}
@@ -153,19 +159,35 @@ func Install(opts Options) error {
 	if firstErr != nil {
 		return firstErr
 	}
-	opts.logf("Done: %d packages (%d cached, %d downloaded, %d already installed)",
-		total, cached.Load(), downloaded.Load(), skipped.Load())
+	opts.logf("Done: %d packages (%d cached, %d downloaded, %d local, %d already installed)",
+		total, cached.Load(), downloaded.Load(), local.Load(), skipped.Load())
 	return nil
 }
 
 // installOne resolves a single package: skip if already installed at the
 // wanted version, else obtain the tarball (cache hit or download), cache a
-// freshly downloaded tarball, and extract.
+// freshly downloaded tarball, and extract. Local dependencies go through
+// installLocal, and a source that cannot be installed is an error.
 func installOne(c *client, ca *cache, p Package, opts Options) (pkgStatus, error) {
-	target := installTarget(opts.TargetDir, p.Path)
+	if isLocal(p) {
+		return installLocal(p, opts)
+	}
 
+	target := installTarget(filepath.Dir(opts.LockfilePath), opts.TargetDir, p.Path)
+
+	// A link left by an earlier install: what replaces it must not be written
+	// through it into the linked directory.
+	if err := removeLink(target); err != nil {
+		return statusDownloaded, err
+	}
 	if alreadyInstalled(target, p.Version) {
 		return statusSkipped, nil
+	}
+	if isGitURL(p.Resolved) {
+		return statusDownloaded, fmt.Errorf("git dependency %q is not supported by install", p.Resolved)
+	}
+	if p.Resolved == "" && p.Version == "" {
+		return statusDownloaded, fmt.Errorf("lock entry has neither a resolved source nor a version")
 	}
 
 	if data, ok := ca.get(p.Integrity); ok {
@@ -211,10 +233,15 @@ func alreadyInstalled(targetPath, wantVersion string) bool {
 
 // installTarget maps a lockfile path ("node_modules/react" or a nested
 // "node_modules/a/node_modules/b") onto opts.TargetDir by replacing the
-// leading "node_modules/" segment with TargetDir.
-func installTarget(targetDir, lockPath string) string {
-	rel := strings.TrimPrefix(lockPath, "node_modules/")
-	return filepath.Join(targetDir, filepath.FromSlash(rel))
+// leading "node_modules/" segment with TargetDir. Any other path is a
+// dependency of a workspace or linked directory ("web/node_modules/react"); it
+// stays where the lock puts it, under root, since that is where Node looks for
+// it from the directory's real path.
+func installTarget(root, targetDir, lockPath string) string {
+	if rel, ok := strings.CutPrefix(lockPath, "node_modules/"); ok {
+		return filepath.Join(targetDir, filepath.FromSlash(rel))
+	}
+	return filepath.Join(root, filepath.FromSlash(lockPath))
 }
 
 // packageName extracts the package name from a lockfile install path,
