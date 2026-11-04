@@ -189,27 +189,9 @@ func ensureCached(c *client, ca *cache, p Package) (string, pkgStatus, error) {
 	if isGitURL(p.Resolved) {
 		return ensureCachedGit(c, ca, p)
 	}
-	// Workspace dependencies are often recorded without a resolved URL or
-	// integrity; look them up from the registry so they can be cached like
-	// any other package rather than being silently skipped.
-	if p.Resolved == "" || p.Integrity == "" {
-		// npm aliases install under one name but publish under another; the
-		// registry must be queried by the published name (p.Name), falling
-		// back to the install name for ordinary packages.
-		regName := p.Name
-		if regName == "" {
-			regName = packageName(p.Path)
-		}
-		tarball, integrity, err := c.resolveDist(regName, p.Version)
-		if err != nil {
-			return "", 0, err
-		}
-		if p.Resolved == "" {
-			p.Resolved = tarball
-		}
-		if p.Integrity == "" {
-			p.Integrity = integrity
-		}
+	p, err := c.resolveSource(p)
+	if err != nil {
+		return "", 0, err
 	}
 
 	tpath, addressable := ca.path(p.Integrity)

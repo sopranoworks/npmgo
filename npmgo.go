@@ -186,8 +186,10 @@ func installOne(c *client, ca *cache, p Package, opts Options) (pkgStatus, error
 	if isGitURL(p.Resolved) {
 		return statusDownloaded, fmt.Errorf("git dependency %q is not supported by install", p.Resolved)
 	}
-	if p.Resolved == "" && p.Version == "" {
-		return statusDownloaded, fmt.Errorf("lock entry has neither a resolved source nor a version")
+
+	p, err := c.resolveSource(p)
+	if err != nil {
+		return statusDownloaded, err
 	}
 
 	if data, ok := ca.get(p.Integrity); ok {

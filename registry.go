@@ -103,6 +103,38 @@ func (c *client) resolveDist(name, version string) (tarball, integrity string, e
 	return "", "", fmt.Errorf("resolve %s@%s failed after %d attempts: %w", name, version, attempts, lastErr)
 }
 
+// resolveSource completes a registry package whose lock entry omits its tarball
+// URL or integrity, as npm workspace entries and omit-lockfile-registry-resolved
+// locks do. Every mode resolves a package through here. An entry that has a URL
+// keeps working when the lookup fails, since that URL may not be the registry's;
+// it goes on with no integrity, and without a URL the failure is returned.
+func (c *client) resolveSource(p Package) (Package, error) {
+	if p.Resolved != "" && p.Integrity != "" {
+		return p, nil
+	}
+	// npm aliases install under one name but publish under another; the
+	// registry must be queried by the published name (p.Name), falling back to
+	// the install name for ordinary packages.
+	name := p.Name
+	if name == "" {
+		name = packageName(p.Path)
+	}
+	tarball, integrity, err := c.resolveDist(name, p.Version)
+	if err != nil {
+		if p.Resolved != "" {
+			return p, nil
+		}
+		return p, err
+	}
+	if p.Resolved == "" {
+		p.Resolved = tarball
+	}
+	if p.Integrity == "" {
+		p.Integrity = integrity
+	}
+	return p, nil
+}
+
 // fetchRetry performs a GET with a single retry on transient failure, without
 // integrity verification. It is used for GitHub codeload archives, whose bytes
 // are not content-addressed by an npm integrity hash (the commit is the trust
