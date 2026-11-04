@@ -21,6 +21,8 @@ type Package struct {
 	Dev          bool              // development-only dependency
 	Optional     bool              // optional dependency (failure is non-fatal)
 	Link         bool              // Resolved is a local path that npm links: a directory is symlinked rather than copied
+	InBundle     bool              // shipped inside a parent package's tarball; never fetched
+	BundledIn    string            // lock path of the parent whose tarball holds an InBundle package; empty if the lock has none
 }
 
 // rawLockfile mirrors the on-disk package-lock.json structure for
@@ -43,6 +45,7 @@ type rawLockPackage struct {
 	Dev                  bool              `json:"dev"`
 	Optional             bool              `json:"optional"`
 	Link                 bool              `json:"link"`
+	InBundle             bool              `json:"inBundle"`
 }
 
 // rawLockDep is an entry in the legacy v1 "dependencies" tree.
@@ -73,9 +76,8 @@ func ParseLockfileFile(path string) ([]Package, error) {
 // legacy v1 "dependencies" tree is walked. Every dependency is returned,
 // whatever its source, for the install to satisfy or fail on by name. The only
 // entries left out are those that install nothing of their own: the root
-// project, the source directories of the project and of its links (which are
-// recorded outside node_modules), and v1 packages bundled in their parent's
-// tarball.
+// project, and the source directories of the project and of its links (which
+// are recorded outside node_modules).
 func ParseLockfile(data []byte) ([]Package, error) {
 	var lf rawLockfile
 	if err := json.Unmarshal(data, &lf); err != nil {
@@ -116,6 +118,7 @@ func ParseLockfile(data []byte) ([]Package, error) {
 				Dev:          p.Dev,
 				Optional:     p.Optional,
 				Link:         p.Link,
+				InBundle:     p.InBundle,
 			})
 		}
 	case len(lf.Dependencies) > 0:
@@ -126,7 +129,34 @@ func ParseLockfile(data []byte) ([]Package, error) {
 
 	// Deterministic order makes installs and tests reproducible.
 	sort.Slice(pkgs, func(i, j int) bool { return pkgs[i].Path < pkgs[j].Path })
+	linkBundles(pkgs)
 	return pkgs, nil
+}
+
+// linkBundles records, for each bundled package, which package's tarball holds
+// it: the nearest enclosing entry that is not bundled itself.
+func linkBundles(pkgs []Package) {
+	byPath := make(map[string]*Package, len(pkgs))
+	for i := range pkgs {
+		byPath[pkgs[i].Path] = &pkgs[i]
+	}
+	for i := range pkgs {
+		if !pkgs[i].InBundle {
+			continue
+		}
+		path := pkgs[i].Path
+		for {
+			cut := strings.LastIndex(path, "/node_modules/")
+			if cut < 0 {
+				break
+			}
+			path = path[:cut]
+			if parent, ok := byPath[path]; ok && !parent.InBundle {
+				pkgs[i].BundledIn = path
+				break
+			}
+		}
+	}
 }
 
 // collectLegacyDeps walks the recursive v1 "dependencies" tree, building
@@ -139,18 +169,17 @@ func collectLegacyDeps(deps map[string]rawLockDep, prefix string, out *[]Package
 		if resolved == "" && (isLocalRef(version) || isGitURL(version)) {
 			resolved, version = version, ""
 		}
-		if !d.Bundled {
-			*out = append(*out, Package{
-				Path:         path,
-				Version:      version,
-				Resolved:     resolved,
-				Integrity:    d.Integrity,
-				Dependencies: d.Requires,
-				Dev:          d.Dev,
-				Optional:     d.Optional,
-				Link:         isLocalRef(resolved),
-			})
-		}
+		*out = append(*out, Package{
+			Path:         path,
+			Version:      version,
+			Resolved:     resolved,
+			Integrity:    d.Integrity,
+			Dependencies: d.Requires,
+			Dev:          d.Dev,
+			Optional:     d.Optional,
+			Link:         isLocalRef(resolved),
+			InBundle:     d.Bundled,
+		})
 		if len(d.Dependencies) > 0 {
 			collectLegacyDeps(d.Dependencies, path+"/", out)
 		}

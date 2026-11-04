@@ -111,6 +111,10 @@ func Install(opts Options) error {
 	)
 
 	for _, p := range work {
+		// A bundled package arrives with its parent; it is checked below.
+		if p.InBundle {
+			continue
+		}
 		mu.Lock()
 		aborted := firstErr != nil
 		mu.Unlock()
@@ -159,8 +163,33 @@ func Install(opts Options) error {
 	if firstErr != nil {
 		return firstErr
 	}
+	if err := checkBundled(work, opts); err != nil {
+		return err
+	}
 	opts.logf("Done: %d packages (%d cached, %d downloaded, %d local, %d already installed)",
 		total, cached.Load(), downloaded.Load(), local.Load(), skipped.Load())
+	return nil
+}
+
+// checkBundled confirms that each bundled package came out of its parent's
+// tarball, which is the only place it can come from.
+func checkBundled(work []Package, opts Options) error {
+	root := filepath.Dir(opts.LockfilePath)
+	for _, p := range work {
+		if !p.InBundle {
+			continue
+		}
+		target := installTarget(root, opts.TargetDir, p.Path)
+		if _, err := os.Stat(filepath.Join(target, "package.json")); err == nil {
+			opts.logf("  ✓ %s@%s (bundled)", packageName(p.Path), p.Version)
+			continue
+		}
+		if p.Optional {
+			opts.logf("  ⚠ %s@%s skipped (optional): not in its parent's bundle", packageName(p.Path), p.Version)
+			continue
+		}
+		return fmt.Errorf("%s: bundled package is not in its parent's tarball", p.Path)
+	}
 	return nil
 }
 

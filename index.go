@@ -20,6 +20,7 @@ type CachedPackage struct {
 	Version     string
 	TarballPath string // path to the .tgz in the cache
 	Dir         string // local directory dependency's path; TarballPath is empty
+	Subdir      string // package-relative directory of a bundled package inside TarballPath or Dir's parent package
 	Integrity   string
 }
 
@@ -51,7 +52,8 @@ func CachePackages(opts Options) (*PackageIndex, error) {
 	if err != nil {
 		return nil, err
 	}
-	pkgs = dedupePackages(pkgs)
+	indexed := dedupePackages(pkgs)
+	pkgs = fetchList(indexed, pkgs)
 
 	c := newClient(RegistryConfig{URL: opts.Registry, Token: opts.Token}, opts.Timeout)
 	ca := newCache(opts.CacheDir)
@@ -64,12 +66,12 @@ func CachePackages(opts Options) (*PackageIndex, error) {
 		cached     atomic.Int64
 		downloaded atomic.Int64
 		local      atomic.Int64
-		results    = make([]CachedPackage, len(pkgs))
-		ok         = make([]bool, len(pkgs))
+		results    = make(map[string]CachedPackage, len(pkgs))
 	)
 
-	for i, p := range pkgs {
-		if opts.Production && p.Dev {
+	for _, p := range pkgs {
+		// A bundled package is read from its parent's tarball, below.
+		if p.InBundle || (opts.Production && p.Dev) {
 			continue
 		}
 		mu.Lock()
@@ -81,7 +83,7 @@ func CachePackages(opts Options) (*PackageIndex, error) {
 
 		wg.Add(1)
 		sem <- struct{}{}
-		go func(i int, p Package) {
+		go func(p Package) {
 			defer wg.Done()
 			defer func() { <-sem }()
 
@@ -99,8 +101,9 @@ func CachePackages(opts Options) (*PackageIndex, error) {
 				mu.Unlock()
 				return
 			}
-			results[i] = cp
-			ok[i] = true
+			mu.Lock()
+			results[p.Path] = cp
+			mu.Unlock()
 			switch st {
 			case statusCached:
 				cached.Add(1)
@@ -112,7 +115,7 @@ func CachePackages(opts Options) (*PackageIndex, error) {
 				downloaded.Add(1)
 				opts.logf("  ✓ %s@%s (downloaded)", name, p.Version)
 			}
-		}(i, p)
+		}(p)
 	}
 	wg.Wait()
 
@@ -126,15 +129,83 @@ func CachePackages(opts Options) (*PackageIndex, error) {
 	}
 	// dedupePackages already collapsed each import name to a single entry, so
 	// names here are unique.
-	for i := range pkgs {
-		if !ok[i] {
+	for _, p := range indexed {
+		if opts.Production && p.Dev {
 			continue
 		}
-		idx.Packages[results[i].Name] = results[i]
+		if p.InBundle {
+			cp, err := bundledPackage(p, results)
+			if err != nil {
+				if p.Optional {
+					opts.logf("  ⚠ %s@%s skipped (optional): %v", packageName(p.Path), p.Version, err)
+					continue
+				}
+				return nil, fmt.Errorf("%s: %w", p.Path, err)
+			}
+			idx.Packages[cp.Name] = cp
+			opts.logf("  ✓ %s@%s (bundled)", cp.Name, p.Version)
+			continue
+		}
+		if cp, ok := results[p.Path]; ok {
+			idx.Packages[cp.Name] = cp
+		}
 	}
 
 	opts.logf("Cached: %d packages (%d cached, %d downloaded, %d local)", len(idx.Packages), cached.Load(), downloaded.Load(), local.Load())
 	return idx, nil
+}
+
+// fetchList adds to kept the parents that bundled packages need, which
+// deduplication may have dropped under a name another entry won.
+func fetchList(kept, all []Package) []Package {
+	have := make(map[string]bool, len(kept))
+	for _, p := range kept {
+		have[p.Path] = true
+	}
+	out := kept
+	for _, p := range kept {
+		if !p.InBundle || p.BundledIn == "" || have[p.BundledIn] {
+			continue
+		}
+		for _, q := range all {
+			if q.Path == p.BundledIn {
+				have[q.Path] = true
+				out = append(out, q)
+				break
+			}
+		}
+	}
+	return out
+}
+
+// bundledPackage locates a bundled package inside its parent, which has been
+// fetched into results. It is served from there and from nowhere else: the
+// registry may hold something else, or anything, under the same name.
+func bundledPackage(p Package, results map[string]CachedPackage) (CachedPackage, error) {
+	cp := CachedPackage{Name: packageName(p.Path), Version: p.Version, Integrity: p.Integrity}
+	parent, ok := results[p.BundledIn]
+	if p.BundledIn == "" || !ok {
+		return cp, fmt.Errorf("bundled package has no parent to come from")
+	}
+	cp.Subdir = strings.TrimPrefix(p.Path, p.BundledIn+"/")
+	cp.TarballPath, cp.Dir = parent.TarballPath, parent.Dir
+
+	if cp.Dir != "" {
+		cp.Dir = filepath.Join(cp.Dir, filepath.FromSlash(cp.Subdir))
+		cp.Subdir = ""
+		if _, err := os.Stat(filepath.Join(cp.Dir, "package.json")); err != nil {
+			return cp, fmt.Errorf("bundled package is not in its parent: %w", err)
+		}
+		return cp, nil
+	}
+	r, err := OpenTarball(cp.TarballPath)
+	if err != nil {
+		return cp, err
+	}
+	if !r.has(cp.Subdir + "/package.json") {
+		return cp, fmt.Errorf("bundled package is not in its parent's tarball")
+	}
+	return cp, nil
 }
 
 // dedupePackages collapses lockfile entries that share an import name down to
@@ -161,8 +232,13 @@ func dedupePackages(pkgs []Package) []Package {
 
 // betterPackage reports whether a is a better download source than b for the
 // same import name: a directly-resolved entry beats one needing a registry
-// lookup, then a shallower install path beats a more deeply nested one.
+// lookup, a bundled package needs no lookup at all, then a shallower install
+// path beats a more deeply nested one.
 func betterPackage(a, b Package) bool {
+	direct := func(p Package) bool { return p.Resolved != "" || p.InBundle }
+	if direct(a) != direct(b) {
+		return direct(a)
+	}
 	if (a.Resolved != "") != (b.Resolved != "") {
 		return a.Resolved != ""
 	}
@@ -271,6 +347,9 @@ func (idx *PackageIndex) Reader(name string) (*TarballReader, error) {
 	}
 	if err != nil {
 		return nil, err
+	}
+	if cp.Subdir != "" {
+		r = r.sub(cp.Subdir)
 	}
 	idx.readers[name] = r
 	return r, nil

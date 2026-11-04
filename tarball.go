@@ -84,6 +84,19 @@ func openDir(dir string) (*TarballReader, error) {
 	return newTarballReader(files), nil
 }
 
+// sub returns a reader rooted at a package-relative directory: a bundled package
+// inside its parent's tarball.
+func (r *TarballReader) sub(dir string) *TarballReader {
+	prefix := normalizeTarPath(dir) + "/"
+	files := make(map[string][]byte)
+	for name, data := range r.files {
+		if rel, ok := strings.CutPrefix(name, prefix); ok {
+			files[rel] = data
+		}
+	}
+	return newTarballReader(files)
+}
+
 // newTarballReader builds a reader over package-relative files.
 func newTarballReader(files map[string][]byte) *TarballReader {
 	paths := make([]string, 0, len(files))

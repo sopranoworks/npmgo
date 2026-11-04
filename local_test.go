@@ -250,8 +250,7 @@ func TestLegacyLockLocalDependencies(t *testing.T) {
 	lp := newLocalProject(t)
 	body := fmt.Sprintf(`{"lockfileVersion":1,"dependencies":{
 		"@acme/core":{"version":"file:vendor/core-1.2.0.tgz","integrity":%q},
-		"dirdep":{"version":"file:libs/dirdep"},
-		"inner":{"version":"1.0.0","bundled":true}}}`, sri(lp.tarball))
+		"dirdep":{"version":"file:libs/dirdep"}}}`, sri(lp.tarball))
 	if err := os.WriteFile(lp.lock(), []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -260,7 +259,7 @@ func TestLegacyLockLocalDependencies(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(pkgs) != 2 {
-		t.Fatalf("got %+v, want the two local packages and not the bundled one", pkgs)
+		t.Fatalf("got %+v, want the two local packages", pkgs)
 	}
 	if err := Install(lp.options()); err != nil {
 		t.Fatalf("Install: %v", err)

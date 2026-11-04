@@ -99,6 +99,8 @@ need it, and the core installer stays dependency-free.
   `file:` directory is symlinked, or copied when the lock has no `link` entry
   for it (npm's `install-links`). Paths are relative to the lock file. In
   CacheOnly mode a tarball goes into the cache and a directory is read in place.
+- Bundled dependencies (`inBundle`) come from inside their parent's tarball, in
+  every mode, and are never fetched
 - An entry that cannot be installed fails the install by name; only an
   `optional` entry is tolerated, and that is logged
 - Concurrent downloads
