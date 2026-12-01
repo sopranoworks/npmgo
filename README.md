@@ -10,6 +10,19 @@ Go projects that embed a web frontend still need npm packages (react, etc.) to
 build that frontend. npmgo installs them directly from the lock file, removing
 Node.js and npm from the build chain — one static binary does the job.
 
+## Modes
+
+- **Install** (`npmgo install`, `npmgo.Install`): writes `node_modules/` from the
+  lock, links `node_modules/.bin`, and runs lifecycle scripts for the project and
+  the dependencies it trusts.
+- **CacheOnly** (`npmgo.CachePackages`): puts every package in the tarball cache
+  and returns an index of them; no `node_modules/`, no scripts.
+- **esbuild plugin** (`esbuildplugin.New`): bundles straight from that index.
+
+Every mode installs every kind of lock entry: registry tarballs, `file:` tarballs
+and directories, git dependencies and bundled (`inBundle`) packages. See
+[CHANGELOG.md](CHANGELOG.md) for what changed in each release.
+
 ## Install
 
 ```
