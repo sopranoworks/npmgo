@@ -35,7 +35,8 @@ type PackageIndex struct {
 	mu      sync.Mutex
 	readers map[string]*TarballReader
 
-	ignoreScripts bool // a package with an install script is served regardless
+	ignoreScripts bool     // a package with an install script is served regardless
+	trusted       trustSet // the project's trustedDependencies, for the message
 }
 
 // CachePackages parses the lock file and ensures every (non-skipped) package
@@ -58,6 +59,10 @@ func CachePackages(opts Options) (*PackageIndex, error) {
 	}
 
 	pkgs, err := ParseLockfileFile(opts.LockfilePath)
+	if err != nil {
+		return nil, err
+	}
+	trusted, err := readTrusted(filepath.Dir(opts.LockfilePath))
 	if err != nil {
 		return nil, err
 	}
@@ -136,6 +141,7 @@ func CachePackages(opts Options) (*PackageIndex, error) {
 		Packages:      make(map[string]CachedPackage),
 		readers:       make(map[string]*TarballReader),
 		ignoreScripts: opts.IgnoreScripts,
+		trusted:       trusted,
 	}
 	// dedupePackages already collapsed each import name to a single entry, so
 	// names here are unique.
@@ -369,7 +375,7 @@ func (idx *PackageIndex) Reader(name string) (*TarballReader, error) {
 		r = r.sub(cp.Subdir)
 	}
 	if !idx.ignoreScripts {
-		if err := checkUnbuilt(name, r, cp.prepared); err != nil {
+		if err := checkUnbuilt(name, r, cp.prepared, idx.trusted[name]); err != nil {
 			return nil, err
 		}
 	}
@@ -378,7 +384,9 @@ func (idx *PackageIndex) Reader(name string) (*TarballReader, error) {
 }
 
 // checkUnbuilt fails for a package whose install script CacheOnly mode cannot run.
-func checkUnbuilt(name string, r *TarballReader, prepared bool) error {
+// Trust does not change that, and the message says whether the package is in
+// the project's trustedDependencies, which npmgo install would need.
+func checkUnbuilt(name string, r *TarballReader, prepared, trusted bool) error {
 	pj, err := r.ReadPackageJSON()
 	if err != nil {
 		return nil // no manifest to hold a script; resolution reports the rest
@@ -387,8 +395,14 @@ func checkUnbuilt(name string, r *TarballReader, prepared bool) error {
 	if event == "" {
 		return nil
 	}
-	return fmt.Errorf("package %q has a %s script (%q), which cannot run without node_modules, so it may be incomplete; "+
-		"install it with npmgo install, or set IgnoreScripts to bundle it as it is", name, event, script)
+	install := "install it with npmgo install after adding it to trustedDependencies in package.json"
+	trust := "it is not in package.json trustedDependencies"
+	if trusted {
+		install = "install it with npmgo install"
+		trust = "it is in package.json trustedDependencies, but no script runs in CacheOnly mode"
+	}
+	return fmt.Errorf("package %q has a %s script (%q), which cannot run without node_modules, so it may be incomplete (%s); "+
+		"%s, or set IgnoreScripts to bundle it as it is", name, event, script, trust, install)
 }
 
 // ImportError reports why a bare import of a package in the index cannot be

@@ -65,6 +65,7 @@ type builder struct {
 	ran     map[string]bool // lock paths whose scripts ran in this install
 	dropped map[string]bool // optional packages removed after a script failed
 	bins    map[string]bool // bin links made in this install; the first of a name stays
+	trusted trustSet        // dependencies whose scripts may run
 }
 
 func newBuilder(opts Options) *builder {
@@ -165,8 +166,13 @@ func (b *builder) buildPackages(work []Package, fresh map[string]bool) error {
 	}
 	if b.opts.IgnoreScripts {
 		b.reportIgnored(append(deps, links...))
-	} else if err := b.checkPacked(deps); err != nil {
-		return err
+	} else {
+		if err := b.checkTrustedNodes(append(deps, links...)); err != nil {
+			return err
+		}
+		if err := b.checkPacked(deps); err != nil {
+			return err
+		}
 	}
 
 	if err := b.build(deps, false); err != nil {
@@ -176,6 +182,32 @@ func (b *builder) buildPackages(work []Package, fresh map[string]bool) error {
 		return err
 	}
 	return b.writeDone()
+}
+
+// checkTrustedNodes is checkTrusted again on what was unpacked, which is what
+// runs: a lock whose hasInstallScript is missing or wrong must not let an
+// untrusted script through, nor leave it silently unrun.
+func (b *builder) checkTrustedNodes(nodes []*buildNode) error {
+	var found []untrustedScript
+	for _, n := range nodes {
+		if b.trusted.has(n.p) || (n.p.Optional && !platformMatches(n.p)) {
+			continue
+		}
+		events := []string{"preinstall", "install", "postinstall"}
+		if n.p.Link {
+			events = append(events, "prepare")
+		}
+		for _, event := range events {
+			if s := lifecycleScript(n.pj, event, hasFileIn(n.dir)); s != "" {
+				found = append(found, untrustedScript{path: n.p.Path, name: trustName(n.p), event: event, script: s})
+				break
+			}
+		}
+	}
+	if len(found) > 0 {
+		return untrustedError(found, " (found in the unpacked packages; the lock file did not record them)")
+	}
+	return nil
 }
 
 // packedFromSource reports whether npm would have packed this package from
@@ -268,6 +300,9 @@ func (b *builder) runEvent(nodes []*buildNode, event string) error {
 		if n.p.Optional && !platformMatches(n.p) {
 			b.opts.logf("  - %s@%s: %s script not run (not this platform; npm would not install it)", name, n.p.Version, event)
 			continue
+		}
+		if !b.trusted.has(n.p) {
+			continue // checkTrustedNodes has refused any that would get here
 		}
 		if err := b.requireNode(n.p.Path, event, script); err != nil {
 			return err

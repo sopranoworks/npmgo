@@ -47,7 +47,7 @@ func runInstall(args []string) int {
 		lockfile    = fs.String("lockfile", "package-lock.json", "path to package-lock.json")
 		target      = fs.String("target", "node_modules", "install directory")
 		timeout     = fs.Duration("timeout", 30*time.Second, "per-download timeout")
-		noScripts   = fs.Bool("ignore-scripts", false, "do not run lifecycle scripts")
+		noScripts   = fs.Bool("ignore-scripts", false, "run no lifecycle scripts, and install dependencies whose scripts are not in package.json trustedDependencies")
 	)
 	fs.Parse(args)
 

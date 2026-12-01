@@ -28,8 +28,10 @@ type Options struct {
 	CacheOnly    bool   // download tarballs to cache without extracting (see CachePackages)
 
 	// IgnoreScripts runs no lifecycle script, as npm's --ignore-scripts. Scripts
-	// left unrun are logged. In CacheOnly mode it also lets a package with an
-	// install script be bundled as it is.
+	// left unrun are logged. Without it, a dependency's scripts run only if the
+	// project's package.json lists it in trustedDependencies, and an unlisted one
+	// with an install script fails the install. In CacheOnly mode it lets a
+	// package with an install script be bundled as it is.
 	IgnoreScripts bool
 
 	Timeout time.Duration
@@ -82,17 +84,29 @@ const (
 // verified, cached, and extracted into opts.TargetDir. Local dependencies are
 // installed from their path, relative to the lock file (see installLocal).
 // Lifecycle scripts then run as npm runs them, unless opts.IgnoreScripts says
-// otherwise (see builder); a script needs node on PATH.
+// otherwise (see builder); a script needs node on PATH. A dependency's scripts
+// run only if package.json lists it in trustedDependencies, and a dependency with
+// an install script that is not listed fails the install before anything is
+// unpacked (see checkTrusted). The project's own scripts always run.
 //
 // Optional-dependency failures are logged and tolerated; any other package
 // failure aborts the install and is returned.
 func Install(opts Options) error {
 	opts.applyDefaults()
 
-	pkgs, err := ParseLockfileFile(opts.LockfilePath)
+	data, err := os.ReadFile(opts.LockfilePath)
+	if err != nil {
+		return fmt.Errorf("read lockfile: %w", err)
+	}
+	pkgs, err := ParseLockfile(data)
 	if err != nil {
 		return err
 	}
+	trusted, err := readTrusted(filepath.Dir(opts.LockfilePath))
+	if err != nil {
+		return err
+	}
+	trusted.reportStale(pkgs, opts)
 
 	work := make([]Package, 0, len(pkgs))
 	for _, p := range pkgs {
@@ -104,15 +118,25 @@ func Install(opts Options) error {
 	total := len(work)
 	opts.logf("npmgo install — %d package(s)", total)
 
+	c := newClient(RegistryConfig{URL: opts.Registry, Token: opts.Token}, opts.Timeout)
+	ca := newCache(opts.CacheDir)
+
+	// A dependency's scripts run only if the project trusts it. One that has an
+	// install script and is not trusted stops the install here, before anything
+	// is unpacked or run.
+	if !opts.IgnoreScripts {
+		if err := checkTrusted(c, ca, work, trusted, lockRecordsScripts(data), opts); err != nil {
+			return err
+		}
+	}
+
 	// The project's preinstall comes before anything is unpacked, so it cannot
 	// rely on node_modules; npm documents it so.
 	b := newBuilder(opts)
+	b.trusted = trusted
 	if err := b.runRootEvents("preinstall"); err != nil {
 		return err
 	}
-
-	c := newClient(RegistryConfig{URL: opts.Registry, Token: opts.Token}, opts.Timeout)
-	ca := newCache(opts.CacheDir)
 
 	var (
 		sem        = make(chan struct{}, opts.Concurrency)

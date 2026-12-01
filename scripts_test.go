@@ -1,6 +1,7 @@
 package npmgo
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -17,6 +18,47 @@ type scriptProject struct {
 	localProject
 	log     string
 	entries []string
+
+	// trust is written to package.json's trustedDependencies by writeLock. By
+	// default it is every package of the lock, so that tests about how scripts
+	// run are not about whether they may.
+	trust      []string
+	ownTrusted bool // trust is as the test set it
+}
+
+// writeLock writes the lock, then puts trustedDependencies into package.json,
+// creating it or keeping what the test wrote there.
+func (sp *scriptProject) writeLock(t *testing.T, packages string) {
+	t.Helper()
+	sp.localProject.writeLock(t, packages)
+	trust := sp.trust
+	if !sp.ownTrusted {
+		pkgs, err := ParseLockfileFile(sp.lock())
+		if err != nil {
+			t.Fatal(err)
+		}
+		trust = []string{}
+		for _, p := range pkgs {
+			trust = append(trust, trustName(p))
+		}
+	}
+	manifest := map[string]any{"name": "app", "version": "1.0.0"}
+	if data, err := os.ReadFile(filepath.Join(sp.root, "package.json")); err == nil {
+		if err := json.Unmarshal(data, &manifest); err != nil {
+			t.Fatal(err)
+		}
+	}
+	manifest["trustedDependencies"] = trust
+	data, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeAt(t, filepath.Join(sp.root, "package.json"), string(data))
+}
+
+// trusting sets trustedDependencies to exactly these names.
+func (sp *scriptProject) trusting(names ...string) {
+	sp.trust, sp.ownTrusted = append([]string{}, names...), true
 }
 
 func newScriptProject(t *testing.T) *scriptProject {

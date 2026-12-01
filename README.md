@@ -24,7 +24,7 @@ Run in a directory containing `package-lock.json`:
 npmgo install                          # install everything into ./node_modules
 npmgo install --production             # skip devDependencies
 npmgo install --cache-dir /tmp/cache   # use a specific tarball cache
-npmgo install --ignore-scripts         # run no lifecycle scripts
+npmgo install --ignore-scripts         # run no lifecycle scripts (see below)
 ```
 
 Other flags: `--registry URL`, `--token TOKEN` (private registries),
@@ -49,6 +49,42 @@ err := npmgo.Install(npmgo.Options{
 All fields are optional; `Options{}` uses sensible defaults (registry
 `https://registry.npmjs.org`, cache `<user cache>/npmgo`, concurrency 8).
 
+## Lifecycle scripts
+
+**A script is arbitrary code from the package**, so a dependency's scripts run
+only if the project lists the package in `trustedDependencies` in its
+`package.json` (an array of package names, the field Bun reads). There is no
+built-in list: with no `trustedDependencies`, no dependency's script runs.
+
+```json
+{
+  "name": "my-app",
+  "trustedDependencies": ["esbuild", "tree-sitter-cli"]
+}
+```
+
+- The project's own scripts (`preinstall`, `install`, `postinstall`, `prepare` …)
+  always run.
+- A trusted dependency's `preinstall`, `install` and `postinstall` run in npm's
+  order and environment (`node-gyp rebuild` for a `binding.gyp`), and a linked
+  directory's `prepare`. They need `node` on `PATH`; an install with nothing to
+  run does not.
+- **A dependency that has an install script and is not listed fails the install**,
+  before anything is unpacked, naming every such package and its script. A project
+  whose dependencies have install scripts must list them, or pass
+  `--ignore-scripts` (`Options.IgnoreScripts`), which runs no script at all, still
+  links `node_modules/.bin`, and logs each script it left unrun.
+- Which packages have one is read from the lock: `hasInstallScript` in a v2 or v3
+  lock, with the script named from the package's manifest, read from the cached
+  tarball without unpacking it. A v1 lock records no such flag, so the manifest of
+  every untrusted package is read. A local package is read where it is.
+- A package is trusted by its published name, not an alias's. A listed name that
+  matches no package in the lock is reported, not an error.
+- A package installed without its scripts and trusted later has them run on the
+  next install (`node_modules/.npmgo-scripts.json` records the scripts that ran).
+- An optional package for another platform, which npm would not install, needs no
+  trust: its scripts never run.
+
 ## Bundling without node_modules
 
 For Go build pipelines that bundle a frontend, npmgo can populate its tarball
@@ -66,10 +102,11 @@ index, err := npmgo.CachePackages(npmgo.Options{
 // No node_modules is created.
 ```
 
-A package with an install script cannot be built here, as there is no
-`node_modules` for it to run in. It is cached, and fails by name if it is
-imported, rather than being bundled incomplete. Most such packages are tooling
-that is never imported. Set `IgnoreScripts: true` to bundle it as it is.
+No script runs in this mode, trusted or not, as there is no `node_modules` for
+it to run in. A package with an install script is cached, and fails by name if
+it is imported, rather than being bundled incomplete; the message says whether
+it is in `trustedDependencies`. Most such packages are tooling that is never
+imported. Set `IgnoreScripts: true` to bundle it as it is.
 
 ### esbuild plugin
 
@@ -110,11 +147,8 @@ need it, and the core installer stays dependency-free.
   GitHub repositories need no `git`; other hosts and private repositories use the
   `git` on `PATH` with your own credentials. A `::path:<dir>` in the URL selects
   a monorepo subdirectory
-- Lifecycle scripts, in npm's order and environment: `preinstall`, `install` and
-  `postinstall` of each package (`node-gyp rebuild` for a `binding.gyp`), `prepare`
-  of links, and the project's own. **A script is arbitrary code from the package**;
-  `--ignore-scripts` turns them off, and lists what it left unrun. Scripts need
-  `node` on `PATH`; an install with none to run does not
+- Lifecycle scripts, in npm's order and environment, for the project and for the
+  dependencies it trusts: see [Lifecycle scripts](#lifecycle-scripts)
 - `node_modules/.bin` links
 - Bundled dependencies (`inBundle`) come from inside their parent's tarball, in
   every mode, and are never fetched

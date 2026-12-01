@@ -27,6 +27,11 @@ type Package struct {
 	DevOptional  bool              // reached through both dev and optional paths, as exposed to scripts
 	OS           []string          // platforms the package supports, from the lock
 	CPU          []string          // architectures the package supports, from the lock
+
+	// HasInstallScript is a v2/v3 lock's hasInstallScript: the package has a
+	// preinstall, install or postinstall script, or a binding.gyp that npm builds.
+	// A v1 lock does not record it, and it is always false there.
+	HasInstallScript bool
 }
 
 // rawLockfile mirrors the on-disk package-lock.json structure for
@@ -54,6 +59,7 @@ type rawLockPackage struct {
 	DevOptional          bool              `json:"devOptional"`
 	OS                   []string          `json:"os"`
 	CPU                  []string          `json:"cpu"`
+	HasInstallScript     bool              `json:"hasInstallScript"`
 }
 
 // rawLockDep is an entry in the legacy v1 "dependencies" tree.
@@ -115,6 +121,7 @@ func ParseLockfile(data []byte) ([]Package, error) {
 				p.OptionalDependencies = t.OptionalDependencies
 				p.Dev = p.Dev || t.Dev
 				p.Optional = p.Optional || t.Optional
+				p.HasInstallScript = p.HasInstallScript || t.HasInstallScript
 			}
 			pkgs = append(pkgs, Package{
 				Path:         path,
@@ -131,6 +138,8 @@ func ParseLockfile(data []byte) ([]Package, error) {
 				DevOptional:  p.DevOptional,
 				OS:           p.OS,
 				CPU:          p.CPU,
+
+				HasInstallScript: p.HasInstallScript,
 			})
 		}
 	case len(lf.Dependencies) > 0:
@@ -143,6 +152,15 @@ func ParseLockfile(data []byte) ([]Package, error) {
 	sort.Slice(pkgs, func(i, j int) bool { return pkgs[i].Path < pkgs[j].Path })
 	linkBundles(pkgs)
 	return pkgs, nil
+}
+
+// lockRecordsScripts reports whether a lock records hasInstallScript, as a v2
+// or v3 lock (one with a "packages" map, which ParseLockfile reads) does.
+func lockRecordsScripts(data []byte) bool {
+	var lf struct {
+		Packages map[string]json.RawMessage `json:"packages"`
+	}
+	return json.Unmarshal(data, &lf) == nil && len(lf.Packages) > 0
 }
 
 // linkBundles records, for each bundled package, which package's tarball holds
